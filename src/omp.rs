@@ -1,7 +1,15 @@
-//! Adapt the on-disk journal without initializing OMP or following references.
-pub(crate) mod history;
+//! The Oh My Pi adapter, the only code that knows where OMP keeps sessions and how
+//! it records, trims and compacts them.
+//!
+//! It offers [`discover`], [`read_session`] and [`read_history`]. They read the
+//! on-disk journal without initializing OMP or following references.
+mod discover;
+mod history;
 
-use crate::requests::{Request, purpose};
+pub(crate) use discover::discover;
+pub(crate) use history::read_history;
+
+use crate::session::{Call, Event, Key, Outcome, Request, Session, Tokens, ToolKind};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -13,53 +21,63 @@ use std::{
     path::Path,
 };
 
-pub(crate) type Key = [u8; 32];
-type Tokens = [Option<u64>; 5];
+// Purposes come from the trace, so only names OMP itself defines may reach a report.
+const PURPOSES: &[&str] = &[
+    "auto-graph",
+    "auto-parallel",
+    "auto-thinking",
+    "branch-summary",
+    "btw",
+    "cache-warm",
+    "commit",
+    "compaction",
+    "completion",
+    "composer-prediction",
+    "discarded-turn",
+    "edit-repair",
+    "find",
+    "image-describe",
+    "image-gen",
+    "image-question",
+    "job-caption",
+    "job-widget",
+    "judge",
+    "judge_batch",
+    "magic-edit",
+    "mcp-namespace-hint",
+    "memory",
+    "memory-relevance",
+    "omfg",
+    "recap",
+    "sharpshooter",
+    "skill-description",
+    "speech-rewrite",
+    "stream-retry",
+    "task-completion-probe",
+    "task-label",
+    "title",
+    "title-drift",
+    "ttsr",
+    "unexpected-stop",
+    "web-search",
+];
 
-pub(crate) struct Call {
-    pub id: String,
-    pub name: String,
-    pub key: Option<Key>,
+/// Drop a detail suffix such as `compaction:remote`. Unknown names become `other`.
+fn purpose(raw: Option<&str>) -> &'static str {
+    let family = raw.map(|s| s.split_once(':').map_or(s, |(family, _)| family));
+    PURPOSES
+        .iter()
+        .find(|known| Some(**known) == family)
+        .copied()
+        .unwrap_or("other")
 }
 
-#[derive(PartialEq)]
-pub(crate) enum Outcome {
-    Success,
-    Error,
-    Timeout,
-    Unknown,
-}
-
-pub(crate) enum Event {
-    Assistant {
-        calls: Vec<Call>,
-        usage: Tokens,
-    },
-    Auxiliary(Tokens),
-    Result {
-        id: String,
-        name: String,
-        bytes: Option<u64>,
-        outcome: Outcome,
-        /// Digest of what a read returned. None when it cannot be compared.
-        content: Option<Key>,
-    },
-    Other,
-}
-
-#[derive(Default)]
-pub(crate) struct Session {
-    pub events: Vec<(usize, Event)>,
-    pub requests: Vec<Request>,
-    /// Times of compaction entries. They are not activity on their own.
-    pub compactions: Vec<Option<i64>>,
-    pub has_activity: bool,
-    pub parent: bool,
-    pub malformed: usize,
-    pub oversized: usize,
-    pub inherited: usize,
-    pub copied: usize,
-    pub undated: usize,
+fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "read" => ToolKind::ReadFile,
+        "bash" => ToolKind::Shell,
+        _ => ToolKind::Other,
+    }
 }
 
 // Borrow raw fields so large or deeply nested unrelated payloads need no value tree.
@@ -276,6 +294,7 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
                 id: id(msg, "toolCallId")?,
                 outcome: outcome(&name, msg),
                 content: (name == "read").then(|| read_content(msg)).flatten(),
+                tool: tool_kind(&name),
                 bytes,
                 name,
             })
@@ -289,7 +308,7 @@ const MAX_LINE: usize = 16 * 1024 * 1024;
 
 /// What the header and unreadable lines say about a whole file.
 #[derive(Default)]
-pub(crate) struct Journal {
+struct Journal {
     pub parent: bool,
     pub malformed: usize,
     pub oversized: usize,
@@ -302,7 +321,7 @@ fn visit(
     path: &Path,
     mut each: impl FnMut(usize, &str, &Object, bool),
 ) -> io::Result<Option<Journal>> {
-    let mut reader = BufReader::new(crate::discover::open_journal(path)?);
+    let mut reader = BufReader::new(discover::open_journal(path)?);
     let mut buf = Vec::new();
     let mut journal = Journal::default();
     let mut header = false;

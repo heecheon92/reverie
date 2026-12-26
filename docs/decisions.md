@@ -39,7 +39,7 @@ A harness shapes how a model works through instructions, context, tools, memory,
 2. **Read existing JSONL directly and discard derived state on exit.** This works with old sessions and keeps line references. OMP's loader could supply branch fidelity but brings Bun and normalization behavior. Hooks would change the active setup and miss earlier sessions. SQLite would speed repeated queries but add another sensitive copy, migration, deletion and invalidation work. Revisit only after measuring real scan cost or identifying an unsupported storage need. See [the OMP investigation](omp.md).
 3. **Prefer a few deterministic checks.** An identical successful read is easy to audit. A model might distinguish a necessary refresh from a wasteful one, at the cost of inference, nondeterminism and a new processing boundary. First learn which evidence the developer actually uses. Every heuristic should explain a plausible benign case and suggest a check.
 4. **Use local line references with optional filenames.** Raw paths and commands would make reports quicker to interpret and much easier to leak. Hiding all evidence would make them hard to trust. Session aliases plus opt-in relative filenames trade an extra lookup for less exposure. Measure the effort to verify findings before exposing more detail.
-5. **Keep the abstraction small.** One selection step, one OMP reader, one analysis pass, one report and two presentations. Use concrete types until another adapter reveals which concepts actually transfer. Avoid a registry or universal event schema based on speculation. The [research review](research.md) identifies techniques worth testing later and why existing frameworks add unnecessary scope today.
+5. **Keep the abstraction small.** Keep harness-specific reading behind [one boundary](#harness-boundary) with plain types and functions. Avoid a trait, registry or universal event schema until a second adapter shows which concepts actually transfer. The [research review](research.md) identifies techniques worth testing later and why existing frameworks add unnecessary scope today.
 6. **Count copied entries once.** The first local trial found forks that copied their parent's history without declaring an inherited boundary, which substantially inflated every total. Reverie now skips an entry whose ID and timestamp were already counted from an earlier file. Skipping every session with a parent would lose the fork's new work, and matching IDs alone risks collisions between short IDs. The cost is one digest in memory per selected entry, and attribution that depends on file order. The same trial showed that OMP's intent label hid most repeated reads, so matching ignores it. Reconsider if OMP changes entry identity or starts declaring the boundary in every fork.
 7. **Separate unchanged repeats from refreshes.** In the first local trial, most repeated reads returned different content, typically images that had changed between reads. Listing them together buried the useful leads, so each repeat is compared with the previous matching read and unchanged ones rank first. A digest is enough for this, so no content is kept. Comparing with any earlier read would mislabel a file that changed and changed back.
 8. **Measure context per request, with main and side requests apart.** Requested by the project owner after a local trial. Dividing one combined token total by one kind of request gave a misleading average, and the most frequent side requests were not the expensive ones. Percentiles replace the average. Model names appear only when asked for, and side request purposes come from a fixed list, because both are text from the trace. The list needs an update when OMP adds a purpose. Until then the new one shows as `other`.
@@ -52,6 +52,26 @@ A harness shapes how a model works through instructions, context, tools, memory,
 15. **Measure the estimator now, with counts already in the journal.** The [built-in check](exposure.md#built-in-accuracy-check) needs no new collection. An OMP extension that observes real context stays a future, separate and opt-in decision, because new collection needs the owner's approval. [Future validation](exposure.md#future-validation) lists what it would compare.
 
 The estimate of how long content stays in context, once a candidate here, is now `reverie exposure`. The [exposure reference](exposure.md) defines when an element enters and leaves context. Validation against observed context remains a candidate.
+
+### Harness boundary
+
+**Accepted by the project owner.** Reverie works with any model that OMP records, but reads only OMP sessions. The code now separates what depends on the harness from what does not, so another harness can be added without rewriting the analysis. No second adapter is planned yet.
+
+| Part | Files | Responsibility |
+| --- | --- | --- |
+| Adapter | [`src/omp.rs`](../src/omp.rs), `src/omp/` | Find sessions, parse them, classify requests and tools, and turn compactions and trims into context changes |
+| Shared model | [`src/session.rs`](../src/session.rs), [`src/history.rs`](../src/history.rs) | What an adapter hands over: events and requests for `reflect`, a tree of context changes for `exposure` |
+| Shared analysis | `src/analyze.rs`, `src/requests.rs`, `src/exposure.rs`, `src/report.rs`, `src/format.rs`, `src/format/` | Patterns, percentiles, groups, replay, exposure totals, reports |
+| Entry points | [`src/lib.rs`](../src/lib.rs) | Connect the two. The only shared file that may name an adapter |
+
+Context rules differ between harnesses, so an adapter applies its own and hands over the result. The shared replay only sees content added, changed, removed, summarized or cleared.
+
+To add a harness, write a module with the same three functions as the OMP adapter: `discover`, `read_session` and `read_history`. Then let `src/lib.rs` choose between them. Expect to revise the shared model at that point, because it has been tested against one harness only. Settle these when a second adapter exists:
+
+- How a user selects a harness, and whether reports name it.
+- Report wording and field names that still come from OMP, such as `bashErrors` and the suggestions.
+- Whether `estimatorVersion` needs to identify the adapter's rules as well as the replay.
+- Which numbers are comparable. Harnesses can count tokens, cost and side requests differently. Task success is not in the session files, so it needs separate evidence.
 
 ## Principles for analysis
 

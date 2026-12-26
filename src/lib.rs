@@ -12,19 +12,22 @@
 //! # Ok::<(), reverie::InputError>(())
 //! ```
 mod analyze;
-mod discover;
 mod exposure;
 mod format;
+mod history;
 mod omp;
 mod report;
 mod requests;
+mod session;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use exposure::Collector;
+use indexmap::IndexMap;
 use std::{collections::HashSet, fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
 
 pub use exposure::*;
 pub use format::{exposure::format_exposure, format_report};
-pub use omp::history::Source;
+pub use history::Source;
 pub use report::*;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -148,7 +151,7 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     if (1..by.len()).any(|i| by[..i].contains(&by[i])) {
         return Err(InputError("--group-by accepts each dimension once."));
     }
-    let found = discover::discover(options.sessions.as_deref(), &options.exclude)?;
+    let found = omp::discover(options.sessions.as_deref(), &options.exclude)?;
     let mut report = Report {
         schema_version: 1,
         window,
@@ -222,4 +225,45 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         report.suggestions.insert(f.kind(), f.suggestion());
     }
     Ok(report)
+}
+
+/// Replay each selected journal and estimate exposure. Reads local files only.
+pub fn exposure(options: &ExposureOptions) -> Result<ExposureReport, InputError> {
+    let selection = Selection::new(options.last.as_deref(), options.now_ms)?;
+    let found = omp::discover(options.sessions.as_deref(), &options.exclude)?;
+    let mut scan = ExposureScan {
+        files: found.files.len(),
+        excluded: found.excluded,
+        unreadable_directories: found.unreadable_directories,
+        ..Default::default()
+    };
+    let mut diagnostics = ExposureDiagnostics::default();
+    let mut sources = options.show_sources.then(IndexMap::new);
+    let mut collector = Collector::default();
+    for (index, file) in found.files.into_iter().enumerate() {
+        let history = match omp::read_history(&file.path) {
+            Ok(Some(history)) => history,
+            Ok(None) => {
+                scan.rejected_files += 1;
+                continue;
+            }
+            Err(_) => {
+                scan.unreadable_files += 1;
+                continue;
+            }
+        };
+        diagnostics.malformed += history.malformed;
+        diagnostics.oversized += history.oversized;
+        let alias = format!("S{}", index + 1);
+        if collector.replay(&history, &alias, selection.range.as_ref()) {
+            // Other files do not affect the result, so their gaps are not reported.
+            diagnostics.broken_parents += history.broken_parents;
+            diagnostics.unsupported_edits += history.unsupported_edits;
+            scan.sessions += 1;
+            if let Some(sources) = &mut sources {
+                sources.insert(alias, file.relative);
+            }
+        }
+    }
+    Ok(collector.report(selection.window, scan, diagnostics, sources))
 }

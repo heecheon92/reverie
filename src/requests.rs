@@ -1,79 +1,17 @@
 //! Context and cost per recorded model request. docs/observe.md defines the terms.
 use crate::{
     ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests, Window,
-    iso,
+    iso, session::Request,
 };
 use chrono::DateTime;
 use indexmap::IndexMap;
 use std::cmp::Reverse;
-
-pub(crate) struct Request {
-    pub time: Option<i64>,
-    /// None for an assistant message, the purpose family for a side request.
-    pub purpose: Option<&'static str>,
-    /// Input, cache read and cache write tokens. None when not measured.
-    pub context: Option<u64>,
-    pub cost: Option<f64>,
-    /// Kept only when grouping by model.
-    pub model: Option<String>,
-}
 
 /// Every selected record with the number of the session it belongs to.
 #[derive(Default)]
 pub(crate) struct Log {
     pub requests: Vec<(usize, Request)>,
     pub compactions: Vec<(usize, Option<i64>)>,
-}
-
-// Purposes come from the trace, so only names OMP itself defines may reach a report.
-const PURPOSES: &[&str] = &[
-    "auto-graph",
-    "auto-parallel",
-    "auto-thinking",
-    "branch-summary",
-    "btw",
-    "cache-warm",
-    "commit",
-    "compaction",
-    "completion",
-    "composer-prediction",
-    "discarded-turn",
-    "edit-repair",
-    "find",
-    "image-describe",
-    "image-gen",
-    "image-question",
-    "job-caption",
-    "job-widget",
-    "judge",
-    "judge_batch",
-    "magic-edit",
-    "mcp-namespace-hint",
-    "memory",
-    "memory-relevance",
-    "omfg",
-    "recap",
-    "sharpshooter",
-    "skill-description",
-    "speech-rewrite",
-    "stream-retry",
-    "task-completion-probe",
-    "task-label",
-    "title",
-    "title-drift",
-    "ttsr",
-    "unexpected-stop",
-    "web-search",
-];
-
-/// Drop a detail suffix such as `compaction:remote`. Unknown names become `other`.
-pub(crate) fn purpose(raw: Option<&str>) -> &'static str {
-    let family = raw.map(|s| s.split_once(':').map_or(s, |(family, _)| family));
-    PURPOSES
-        .iter()
-        .find(|known| Some(**known) == family)
-        .copied()
-        .unwrap_or("other")
 }
 
 fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>) -> RequestStats {

@@ -1,11 +1,9 @@
 //! Estimate how much each piece of context was carried by later requests.
 //! docs/exposure.md defines the terms and lists the known errors.
 use crate::{
-    InputError, Selection, Window, discover,
-    omp::{
-        Key,
-        history::{self, Action, Change, History, Keep, Request, Source},
-    },
+    Window,
+    history::{Action, Change, History, Keep, Request, Source},
+    session::Key,
 };
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -72,8 +70,8 @@ pub struct ExposureRequests {
     pub counted: u64,
     /// The provider reported no context, so submission is not established.
     pub unconfirmed: usize,
-    /// The model cannot read the latest compaction. OMP then falls back to
-    /// older history, which replay does not follow.
+    /// The model cannot read the latest compaction, so its real context came
+    /// from older history, which replay does not follow.
     pub unreadable_compaction: usize,
 }
 
@@ -344,7 +342,7 @@ fn agreement(totals: Totals) -> Option<Agreement> {
 }
 
 #[derive(Default)]
-struct Collector {
+pub(crate) struct Collector {
     seen: HashSet<Key>,
     /// Copied entries keep one element, so forks add to the original.
     index: HashMap<(Key, Source), usize>,
@@ -355,6 +353,35 @@ struct Collector {
 }
 
 impl Collector {
+    pub(crate) fn report(
+        self,
+        window: Option<Window>,
+        scan: ExposureScan,
+        mut diagnostics: ExposureDiagnostics,
+        sources: Option<IndexMap<String, String>>,
+    ) -> ExposureReport {
+        let mut elements = self.elements;
+        // Stable, so ties stay in file and line order.
+        elements.sort_by_key(|e| std::cmp::Reverse((e.byte_requests, e.appearances)));
+        diagnostics.undated_requests = self.undated;
+        diagnostics.partial_elements = elements.iter().filter(|e| e.partial).count();
+        ExposureReport {
+            schema_version: 1,
+            window,
+            method: "sessionReplay",
+            estimator_version: ESTIMATOR_VERSION,
+            unit: "utf8ByteRequests",
+            scan,
+            requests: self.requests,
+            total_byte_requests: elements.iter().filter_map(|e| e.byte_requests).sum(),
+            by_source: by_source(&elements),
+            elements,
+            agreement: agreement(self.totals),
+            diagnostics,
+            sources,
+        }
+    }
+
     /// Whether this request is in scope and its context can be estimated.
     fn counts(
         &mut self,
@@ -383,7 +410,7 @@ impl Collector {
     }
 
     /// Returns whether the file held a counted request.
-    fn replay(
+    pub(crate) fn replay(
         &mut self,
         history: &History,
         session: &str,
@@ -509,64 +536,4 @@ fn by_source(elements: &[ElementExposure]) -> Vec<SourceExposure> {
     let mut rows: Vec<_> = rows.into_values().collect();
     rows.sort_by_key(|row| (std::cmp::Reverse(row.byte_requests), row.source));
     rows
-}
-
-/// Replay each selected journal and estimate exposure. Reads local files only.
-pub fn exposure(options: &ExposureOptions) -> Result<ExposureReport, InputError> {
-    let selection = Selection::new(options.last.as_deref(), options.now_ms)?;
-    let found = discover::discover(options.sessions.as_deref(), &options.exclude)?;
-    let mut scan = ExposureScan {
-        files: found.files.len(),
-        excluded: found.excluded,
-        unreadable_directories: found.unreadable_directories,
-        ..Default::default()
-    };
-    let mut diagnostics = ExposureDiagnostics::default();
-    let mut sources = options.show_sources.then(IndexMap::new);
-    let mut collector = Collector::default();
-    for (index, file) in found.files.into_iter().enumerate() {
-        let (journal, history) = match history::read(&file.path) {
-            Ok(Some(read)) => read,
-            Ok(None) => {
-                scan.rejected_files += 1;
-                continue;
-            }
-            Err(_) => {
-                scan.unreadable_files += 1;
-                continue;
-            }
-        };
-        diagnostics.malformed += journal.malformed;
-        diagnostics.oversized += journal.oversized;
-        let alias = format!("S{}", index + 1);
-        if collector.replay(&history, &alias, selection.range.as_ref()) {
-            // Other files do not affect the result, so their gaps are not reported.
-            diagnostics.broken_parents += history.broken_parents;
-            diagnostics.unsupported_edits += history.unsupported_edits;
-            scan.sessions += 1;
-            if let Some(sources) = &mut sources {
-                sources.insert(alias, file.relative);
-            }
-        }
-    }
-    let mut elements = collector.elements;
-    // Stable, so ties stay in file and line order.
-    elements.sort_by_key(|e| std::cmp::Reverse((e.byte_requests, e.appearances)));
-    diagnostics.undated_requests = collector.undated;
-    diagnostics.partial_elements = elements.iter().filter(|e| e.partial).count();
-    Ok(ExposureReport {
-        schema_version: 1,
-        window: selection.window,
-        method: "sessionReplay",
-        estimator_version: ESTIMATOR_VERSION,
-        unit: "utf8ByteRequests",
-        scan,
-        requests: collector.requests,
-        total_byte_requests: elements.iter().filter_map(|e| e.byte_requests).sum(),
-        by_source: by_source(&elements),
-        elements,
-        agreement: agreement(collector.totals),
-        diagnostics,
-        sources,
-    })
 }

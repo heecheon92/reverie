@@ -1,6 +1,6 @@
 use crate::{
     Finding, Pair, Report,
-    omp::{Call, Event, Key, Outcome},
+    session::{Call, Event, Key, Outcome, ToolKind},
 };
 use indexmap::IndexMap;
 use std::collections::HashMap;
@@ -37,6 +37,7 @@ pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut R
             Event::Result {
                 id,
                 name,
+                tool,
                 bytes,
                 outcome,
                 content,
@@ -54,11 +55,12 @@ pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut R
                         });
                     }
                 }
-                let read = name == "read" && outcome == Outcome::Success;
-                let error = name == "bash" && outcome == Outcome::Error;
+                let shell = tool == ToolKind::Shell;
+                let read = tool == ToolKind::ReadFile && outcome == Outcome::Success;
+                let error = shell && outcome == Outcome::Error;
                 s.successful_reads += usize::from(read);
                 s.bash_errors += usize::from(error);
-                s.bash_timeouts += usize::from(name == "bash" && outcome == Outcome::Timeout);
+                s.bash_timeouts += usize::from(shell && outcome == Outcome::Timeout);
 
                 // Count the result even if the call fell outside the window.
                 let Some((start, call)) = pending

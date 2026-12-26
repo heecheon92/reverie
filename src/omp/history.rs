@@ -2,34 +2,16 @@
 //!
 //! This follows the parts of OMP's `buildSessionContext` that persisted records
 //! can support. docs/exposure.md lists what it leaves out.
-use super::{Journal, Key, Object, context, entry_key, get, id, model, timestamp, tokens, visit};
+use super::{Object, context, entry_key, get, id, model, timestamp, tokens, visit};
+use crate::{
+    history::{
+        ASSISTANT, Action, Change, History, IMAGES, INJECTED, Keep, Node, Part, REASONING, Request,
+        SUMMARY, Source, TOOL_CALLS, USER,
+    },
+    session::Key,
+};
 use serde_json::value::RawValue;
-use std::{collections::HashMap, io, ops::Range, path::Path};
-
-/// What a piece of context is. Both names come from fixed lists, never from the trace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
-pub struct Source {
-    pub category: &'static str,
-    /// Set for tool results only.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool: Option<&'static str>,
-}
-
-const fn source(category: &'static str) -> Source {
-    Source {
-        category,
-        tool: None,
-    }
-}
-
-const USER: Source = source("user");
-const ASSISTANT: Source = source("assistant");
-const TOOL_CALLS: Source = source("toolCalls");
-const INJECTED: Source = source("injected");
-const SUMMARY: Source = source("summary");
-// Stored reasoning can be a digest of what is sent back, and an image has no text size.
-const REASONING: Source = source("reasoning");
-const IMAGES: Source = source("images");
+use std::{collections::HashMap, io, path::Path};
 
 const TOOLS: &[&str] = &[
     "ask",
@@ -57,77 +39,12 @@ const TOOLS: &[&str] = &[
 
 fn tool(name: Option<&str>) -> Source {
     let known = TOOLS.iter().find(|known| Some(**known) == name);
-    Source {
-        category: "toolResult",
-        tool: Some(known.copied().unwrap_or("other")),
-    }
-}
-
-/// One entry's content of one kind.
-pub(crate) struct Part {
-    pub line: usize,
-    pub key: Option<Key>,
-    pub source: Source,
-    /// UTF-8 bytes of model-facing text. None when the record cannot tell.
-    pub bytes: Option<u64>,
-    /// The record is known to hold less than the model received.
-    pub partial: bool,
-}
-
-pub(crate) struct Request {
-    pub key: Option<Key>,
-    pub time: Option<i64>,
-    /// Copied from a parent the header names.
-    pub inherited: bool,
-    /// The provider reported how much context it received.
-    pub confirmed: bool,
-    pub model: Option<String>,
-    /// Set if this route can replay compactions stored for the same provider.
-    pub native: Option<String>,
-    /// Reported prompt tokens less OMP's estimate for instructions and tools.
-    pub conversation_tokens: Option<u64>,
-}
-
-pub(crate) enum Keep {
-    Nothing,
-    From(usize),
-    After(usize),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Change {
-    Remove,
-    Set(u64),
-    Splice { removed: u64, added: u64 },
-}
-
-pub(crate) enum Action {
-    None,
-    Request(Request),
-    /// Replace everything before the kept entries with this node's own parts.
-    Compact {
-        keep: Keep,
-        /// Only requests with this native route can read the summary.
-        reader: Option<String>,
-    },
-    Clear,
-    Edit(Vec<(usize, Change)>),
-}
-
-pub(crate) struct Node {
-    /// Always an earlier node, so the tree cannot contain a cycle.
-    pub parent: Option<usize>,
-    pub parts: Range<usize>,
-    pub action: Action,
+    Source::tool_result(known.copied().unwrap_or("other"))
 }
 
 #[derive(Default)]
-pub(crate) struct History {
-    pub nodes: Vec<Node>,
-    pub parts: Vec<Part>,
-    /// Entries whose named parent is missing. Their context starts from nothing.
-    pub broken_parents: usize,
-    pub unsupported_edits: usize,
+struct Reader {
+    history: History,
     ids: HashMap<String, usize>,
     /// Tool call ID to its part and argument bytes. None if the turn was dropped.
     calls: HashMap<String, Option<(usize, u64)>>,
@@ -195,9 +112,9 @@ struct Entry {
     key: Option<Key>,
 }
 
-impl History {
+impl Reader {
     fn push(&mut self, entry: &Entry, source: Source, bytes: Option<u64>, partial: bool) {
-        self.parts.push(Part {
+        self.history.parts.push(Part {
             line: entry.line,
             key: entry.key,
             source,
@@ -253,7 +170,7 @@ impl History {
             self.push(entry, ASSISTANT, Some(words), false);
         }
         if calls > 0 {
-            let part = self.parts.len();
+            let part = self.history.parts.len();
             self.push(entry, TOOL_CALLS, Some(calls), false);
             self.calls.extend(
                 found
@@ -333,14 +250,14 @@ impl History {
         for op in &ops {
             let kind = id(op, "kind").unwrap_or_default();
             let Some(&node) = id(op, "entryId").and_then(|id| self.ids.get(&id)) else {
-                self.unsupported_edits += 1;
+                self.history.unsupported_edits += 1;
                 continue;
             };
             let find = |wanted: &dyn Fn(Source) -> bool| {
-                self.nodes[node]
+                self.history.nodes[node]
                     .parts
                     .clone()
-                    .find(|part| wanted(self.parts[*part].source))
+                    .find(|part| wanted(self.history.parts[*part].source))
             };
             let written = find(&|s| ![TOOL_CALLS, REASONING, IMAGES].contains(&s));
             let replacement = length(op, "replacement");
@@ -370,7 +287,7 @@ impl History {
                     })
                 }
                 _ => {
-                    self.unsupported_edits += 1;
+                    self.history.unsupported_edits += 1;
                     None
                 }
             };
@@ -382,15 +299,15 @@ impl History {
     fn add(&mut self, line: usize, kind: &str, record: &Object, inherited: bool) {
         let parent = match record.get("parentId") {
             // Early journals have no links and are a single chain.
-            None => self.nodes.len().checked_sub(1),
+            None => self.history.nodes.len().checked_sub(1),
             Some(raw) if raw.get() == "null" => None,
             Some(_) => {
                 let parent = id(record, "parentId").and_then(|id| self.ids.get(&id).copied());
-                self.broken_parents += usize::from(parent.is_none());
+                self.history.broken_parents += usize::from(parent.is_none());
                 parent
             }
         };
-        let first = self.parts.len();
+        let first = self.history.parts.len();
         let entry = Entry {
             line,
             key: entry_key(record),
@@ -418,11 +335,11 @@ impl History {
             _ => {}
         }
         if let Some(id) = id(record, "id") {
-            self.ids.insert(id, self.nodes.len());
+            self.ids.insert(id, self.history.nodes.len());
         }
-        self.nodes.push(Node {
+        self.history.nodes.push(Node {
             parent,
-            parts: first..self.parts.len(),
+            parts: first..self.history.parts.len(),
             action,
         });
     }
@@ -451,10 +368,14 @@ fn request(record: &Object, msg: &Object, key: Option<Key>, inherited: bool) -> 
 }
 
 /// None when the journal is unsupported, as for `read_session`.
-pub(crate) fn read(path: &Path) -> io::Result<Option<(Journal, History)>> {
-    let mut history = History::default();
+pub(crate) fn read_history(path: &Path) -> io::Result<Option<History>> {
+    let mut reader = Reader::default();
     let journal = visit(path, |line, kind, entry, inherited| {
-        history.add(line, kind, entry, inherited);
+        reader.add(line, kind, entry, inherited);
     })?;
-    Ok(journal.map(|journal| (journal, history)))
+    Ok(journal.map(|journal| History {
+        malformed: journal.malformed,
+        oversized: journal.oversized,
+        ..reader.history
+    }))
 }
