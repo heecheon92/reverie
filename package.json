@@ -1,0 +1,21 @@
+{
+  "name": "reverie",
+  "version": "0.1.0-dev",
+  "private": true,
+  "description": "Local, read-only retrospectives for coding agent sessions",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "exports": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": { "reverie": "./dist/cli.js" },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "test": "npm run build && node --test",
+    "demo": "node dist/cli.js reflect --sessions test/fixtures/demo.jsonl --large-output-bytes 100"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}

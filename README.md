@@ -1,0 +1,75 @@
+# Reverie
+
+Local retrospectives for coding agents.
+
+Reverie looks back at coding sessions to find changes worth testing in the agent's instructions, context, tools and workflow. The long-term aim is to improve the harness while keeping the model interchangeable and the developer in control.
+
+**v0.1 · Observe** is a local CLI and TypeScript library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs and reported token usage. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
+
+## Try it with synthetic data
+
+From the repository root with Node.js 22+ and npm, run
+
+```sh
+npm ci
+npm run demo
+npm test
+```
+
+Installation builds the CLI. The demo uses [eight invented records](test/fixtures/demo.jsonl) and a 100-byte threshold so you can inspect all three patterns. A piece of its report reads
+
+```text
+Recurring bash errors
+  2 occurrences in S1 · 3→4, 6→8
+  Compare the first error with later attempts. If the cause persisted, try a prerequisite check before retrying.
+```
+
+Here the two tool calls on lines 3 and 6 both ran `npm test`. The results on lines 4 and 8 say the script is missing. The intervening read shows the package has a `check` script. A small experiment would be to check the available scripts before retrying. A real repository might have changed between attempts, so verify the context first.
+
+## Reflect on your machine
+
+Run this where your OMP history already lives. Start with a single file or project directory to limit the scope. Without `--sessions`, Reverie uses the OMP environment and typically reads under `~/.omp/agent/sessions`.
+
+```sh
+node dist/cli.js reflect --sessions /path/to/session.jsonl
+node dist/cli.js reflect --last 7d
+node dist/cli.js reflect --sessions /path/to/project-directory --json
+node dist/cli.js reflect --help
+```
+
+The package exposes a `reverie` executable. To use the short command, you can optionally run `npm link` from this checkout if you want a global link. Then run `reverie reflect --last 7d`. Rebuild local source edits with `npm run build`.
+
+| Option | Effect |
+| --- | --- |
+| `--sessions PATH` | Choose one local file, project directory or sessions root. |
+| `--exclude NAME` | Skip an exact relative file or project directory. Repeat as needed. A missed match stops analysis. |
+| `--last 7d` | Select events within a rolling window, in days or hours. Default is all dates. |
+| `--large-output-bytes N` | Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
+| `--json` | Include every finding and structured coverage counts. |
+| `--show-sources` | Include private relative filenames to map S numbers to files. |
+
+**Keep reports private.** Reverie reads selected files in memory. It never executes their contents, changes agent settings, saves a copy or sends data out. Both formats omit commands, read targets, conversations, tool output, IDs and filenames by default. Counts, line references and time windows can still reveal activity. See [scope and interpretation](docs/observe.md) before comparing results.
+
+## Use the library
+
+After the build, run this as an ES module from the checkout.
+
+```js
+import { reflect, formatReport } from "reverie";
+
+const report = await reflect({
+  sessions: "test/fixtures/demo.jsonl",
+  largeOutputBytes: 100,
+});
+console.log(formatReport(report));
+```
+
+## Project guide
+
+- [Project context](PROJECT_CONTEXT.md) covers the motivation, philosophy, operating constraints and roadmap.
+- [Agent guide](AGENTS.md) sets boundaries for contributors and future coding agents.
+- [Decisions and roadmap](docs/decisions.md) explains the principles, working choices and gates for changing them.
+- [Observe reference](docs/observe.md) defines the metrics, limitations and local validation procedure.
+- [OMP source investigation](docs/omp.md) and [research comparison](docs/research.md) record the evidence behind the design.
+
+The prototype has been checked against synthetic tests and two upstream OMP histories. Personal usefulness still needs a trial on the developer's own machine. Somnia, the proposed optimization engine, belongs to a later milestone.
