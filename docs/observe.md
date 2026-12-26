@@ -49,6 +49,6 @@ The two public OMP fixtures were kept outside the checkout. Compare `reflect --s
 
 For the first personal trial on a machine that already has OMP history, select a representative project with permission. Run `cargo run --release --locked -- reflect --sessions /path/to/project-directory --last 7d --show-sources` in the checkout. Keep the output local.
 
-- Verify session selection against the intended profile. Explain skipped files and incomplete coverage. Record only nonsensitive aggregate counts and the OMP version.
+- Verify session selection against the intended profile. Explain skipped files and incomplete coverage. Keep counts from personal sessions in local notes. Record in the repository only the OMP version and the format problem or decision they led to.
 - Inspect a few referenced lines privately. Check ranges, intervening edits, branch changes, expected failures and output truncation. Record useful leads, false positives and missed cases separately. Reproduce format problems with invented data.
 - Identify one experiment worth considering or explain why none was supported. Record scan time and how hard evidence was to find. This is the decision point for refining Observe. No performance claim or automatic change follows from a finding.

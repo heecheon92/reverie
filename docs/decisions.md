@@ -43,6 +43,21 @@ A harness shapes how a model works through instructions, context, tools, memory,
 6. **Count copied entries once.** The first local trial found forks that copied their parent's history without declaring an inherited boundary, which substantially inflated every total. Reverie now skips an entry whose ID and timestamp were already counted from an earlier file. Skipping every session with a parent would lose the fork's new work, and matching IDs alone risks collisions between short IDs. The cost is one digest in memory per selected entry, and attribution that depends on file order. The same trial showed that OMP's intent label hid most repeated reads, so matching ignores it. Reconsider if OMP changes entry identity or starts declaring the boundary in every fork.
 7. **Separate unchanged repeats from refreshes.** In the first local trial, most repeated reads returned different content, typically images that had changed between reads. Listing them together buried the useful leads, so each repeat is compared with the previous matching read and unchanged ones rank first. A digest is enough for this, so no content is kept. Comparing with any earlier read would mislabel a file that changed and changed back.
 
+## Public project, private evidence
+
+The repository is public, so anything committed is published, including its history. Personal experience guides the project without becoming part of it.
+
+| Keep in the repository | Keep out of it |
+| --- | --- |
+| Analysis engine and evaluation code | Real session files and saved reports |
+| Invented fixtures and their reference reports | Personal benchmark data and experiment records |
+| General methods and algorithms | Excerpts from real projects |
+| Example skills and configuration templates | Personal memory and usage statistics |
+
+When a real session exposes a problem, reproduce it with invented data and describe the finding without the numbers. Git ignores `.jsonl`, `.json` and `.txt` files outside the named synthetic ones. That catches common mistakes but not every filename, so review the diff before each commit.
+
+A home for private data outside the checkout, such as `~/.reverie/`, is a candidate for v0.2. It is undecided, because durable storage first needs retention and deletion rules.
+
 ## Development sequence
 
 | Stage | Useful outcome and condition for moving on |

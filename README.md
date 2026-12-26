@@ -50,6 +50,13 @@ reverie reflect --help
 
 **Keep reports private.** Reverie reads selected files in memory. It never executes their contents, changes agent settings, saves a copy or sends data out. Both formats omit commands, read targets, conversations, tool output, IDs and filenames by default. Counts, line references and time windows can still reveal activity. See [scope and interpretation](docs/observe.md) before comparing results.
 
+To save a report while working in this checkout, use the ignored `.reverie/` directory. Anywhere else, check that the destination is not tracked or synced.
+
+```sh
+mkdir -p .reverie
+reverie reflect --last 7d --json > .reverie/report.json
+```
+
 ## Use the library
 
 The same Cargo package exposes synchronous analysis and formatting. This example assumes the checkout as the working directory.

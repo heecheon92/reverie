@@ -9,3 +9,8 @@
 *.jsonl
 !tests/fixtures/demo.jsonl
 !tests/fixtures/edge.jsonl
+# Reports saved from the CLI. Only the synthetic references are public.
+*.json
+*.txt
+!tests/baseline/*.json
+!tests/baseline/*.txt
