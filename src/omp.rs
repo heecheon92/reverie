@@ -1,4 +1,6 @@
 //! Adapt the on-disk journal without initializing OMP or following references.
+pub(crate) mod history;
+
 use crate::requests::{Request, purpose};
 use chrono::DateTime;
 use serde::Deserialize;
@@ -285,20 +287,26 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
 // Limit the allocation even if a damaged journal has no line breaks.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 
-/// Skip entries in `seen` and add the selected ones once the file is accepted.
-/// Keep model names only if `models` asks for them.
-pub(crate) fn read_session(
+/// What the header and unreadable lines say about a whole file.
+#[derive(Default)]
+pub(crate) struct Journal {
+    pub parent: bool,
+    pub malformed: usize,
+    pub oversized: usize,
+}
+
+/// Call `each` with the line, type and fields of every entry after the header, and
+/// whether the header declares it copied. None means the file is unsupported and
+/// anything already collected must be discarded.
+fn visit(
     path: &Path,
-    range: Option<&RangeInclusive<i64>>,
-    models: bool,
-    seen: &mut HashSet<Key>,
-) -> io::Result<Option<Session>> {
+    mut each: impl FnMut(usize, &str, &Object, bool),
+) -> io::Result<Option<Journal>> {
     let mut reader = BufReader::new(crate::discover::open_journal(path)?);
     let mut buf = Vec::new();
-    let mut session = Session::default();
+    let mut journal = Journal::default();
     let mut header = false;
     let mut inherited = None;
-    let mut fresh = Vec::new();
     for line in 1.. {
         buf.clear();
         if reader
@@ -317,7 +325,7 @@ pub(crate) fn read_session(
                 return Ok(None);
             }
             reader.skip_until(b'\n')?;
-            session.oversized += 1;
+            journal.oversized += 1;
             continue;
         }
         let text = std::str::from_utf8(&buf)
@@ -333,7 +341,7 @@ pub(crate) fn read_session(
             if !header {
                 return Ok(None);
             }
-            session.malformed += 1;
+            journal.malformed += 1;
             continue;
         };
         if !header {
@@ -347,7 +355,7 @@ pub(crate) fn read_session(
             {
                 return Ok(None);
             }
-            session.parent = id(&entry, "parentSession").is_some();
+            journal.parent = id(&entry, "parentSession").is_some();
             inherited = id(&entry, "inheritedThroughEntryId");
             header = true;
             continue;
@@ -355,53 +363,69 @@ pub(crate) fn read_session(
         if kind == "session" {
             return Ok(None);
         }
-        if inherited.is_some() {
-            session.inherited += 1;
-            if id(&entry, "id") == inherited {
-                inherited = None;
-            }
-            continue;
+        each(line, &kind, &entry, inherited.is_some());
+        if inherited.is_some() && id(&entry, "id") == inherited {
+            inherited = None;
         }
-        let key = entry_key(&entry);
+    }
+    Ok((header && inherited.is_none()).then_some(journal))
+}
+
+/// Skip entries in `seen` and add the selected ones once the file is accepted.
+/// Keep model names only if `models` asks for them.
+pub(crate) fn read_session(
+    path: &Path,
+    range: Option<&RangeInclusive<i64>>,
+    models: bool,
+    seen: &mut HashSet<Key>,
+) -> io::Result<Option<Session>> {
+    let mut session = Session::default();
+    let mut fresh = Vec::new();
+    let journal = visit(path, |line, kind, entry, inherited| {
+        if inherited {
+            session.inherited += 1;
+            return;
+        }
+        let key = entry_key(entry);
         let compaction = kind == "compaction";
         if key.is_some_and(|k| seen.contains(&k)) {
             if !compaction {
                 session.has_activity = true;
                 session.copied += 1;
             }
-            continue;
+            return;
         }
         let selected =
             |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms)));
         if compaction {
-            let time = timestamp(&entry, &Object::new());
+            let time = timestamp(entry, &Object::new());
             if selected(time) {
                 session.compactions.push(time);
                 fresh.extend(key);
             }
-            continue;
+            return;
         }
-        let msg = get::<Object>(&entry, "message").unwrap_or_default();
-        let event = match kind.as_str() {
-            "model_usage" => Event::Auxiliary(tokens(&entry)),
+        let msg = get::<Object>(entry, "message").unwrap_or_default();
+        let event = match kind {
+            "model_usage" => Event::Auxiliary(tokens(entry)),
             "message" => match message(&msg, &mut session.malformed) {
                 Some(e) => e,
                 None => {
                     session.malformed += 1;
-                    continue;
+                    return;
                 }
             },
-            _ => continue,
+            _ => return,
         };
         session.has_activity = true;
-        let time = timestamp(&entry, &msg);
+        let time = timestamp(entry, &msg);
         session.undated += usize::from(time.is_none());
         if selected(time) {
             let request = match &event {
                 Event::Assistant { usage, .. } => Some((usage, &msg, None)),
                 Event::Auxiliary(usage) => {
-                    let raw = id(&entry, "purpose");
-                    Some((usage, &entry, Some(purpose(raw.as_deref()))))
+                    let raw = id(entry, "purpose");
+                    Some((usage, entry, Some(purpose(raw.as_deref()))))
                 }
                 _ => None,
             };
@@ -417,10 +441,12 @@ pub(crate) fn read_session(
             session.events.push((line, event));
             fresh.extend(key);
         }
-    }
-    if !header || inherited.is_some() {
-        return Ok(None);
-    }
-    seen.extend(fresh);
-    Ok(Some(session))
+    })?;
+    Ok(journal.map(|journal| {
+        session.parent = journal.parent;
+        session.malformed += journal.malformed;
+        session.oversized = journal.oversized;
+        seen.extend(fresh);
+        session
+    }))
 }

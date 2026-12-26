@@ -45,8 +45,13 @@ A harness shapes how a model works through instructions, context, tools, memory,
 8. **Measure context per request, with main and side requests apart.** Requested by the project owner after a local trial. Dividing one combined token total by one kind of request gave a misleading average, and the most frequent side requests were not the expensive ones. Percentiles replace the average. Model names appear only when asked for, and side request purposes come from a fixed list, because both are text from the trace. The list needs an update when OMP adds a purpose. Until then the new one shows as `other`.
 9. **Combine grouping dimensions.** A change in model mix can look like a change in cost, so week and model must be available together. One option that accepts a list costs little more than single dimensions. Tags for excluding experiments would need durable storage and are not planned, because `--exclude` already removes a session by name.
 10. **Leave the context threshold to the developer.** A useful limit depends on the model, prices and setup. Reverie has no default and suggests none.
+11. **Replay saved context instead of assuming it.** Treating everything before a request as its context is simple and wrong. In a local trial, estimates followed provider-reported tokens closely only when both compactions and recorded trims were applied. Ignoring trims was clearly wrong. Reproduce the rules that persisted records support and document the rest. Do not reimplement OMP's runtime. See [how replay works](exposure.md#how-replay-works).
+12. **Give exposure its own command.** It has a different unit and needs a replay of each whole file, so `reflect` stays unchanged. There is no `--group-by` for it yet.
+13. **Report bytes, not tokens.** Bytes per token varied strongly between model families in a local trial, so a conversion would add an error that depends on the model mix. Reverie also does not split reported tokens across elements.
+14. **Leave out requests the replay cannot follow, and count them.** When a compaction is bound to one provider and another reads the session, OMP falls back to older history. Following that would need replay state that depends on the model. Reconsider if these requests become a large share.
+15. **Measure the estimator now, with counts already in the journal.** The [built-in check](exposure.md#built-in-accuracy-check) needs no new collection. An OMP extension that observes real context stays a future, separate and opt-in decision, because new collection needs the owner's approval. [Future validation](exposure.md#future-validation) lists what it would compare.
 
-An estimate of how long each tool output stays in context is a candidate for a separate change. It needs its own definition of when an output leaves the context.
+The estimate of how long content stays in context, once a candidate here, is now `reverie exposure`. The [exposure reference](exposure.md) defines when an element enters and leaves context. Validation against observed context remains a candidate.
 
 ## Principles for analysis
 
@@ -56,6 +61,10 @@ These apply to Reverie's reports and to every experiment that uses them.
 - **Separate compliance from outcome.** Showing that a setting took effect is not evidence that it helped. Fewer requests above a context limit confirm the limit. Whether the work became cheaper or better is a separate measurement.
 - **Compare like with like.** Hold the model fixed, or group by it, before attributing a difference in cost or context to anything else.
 - **State the unit and the denominator.** Every rate names what it counts, what it divides by and what is missing.
+- **High exposure is evidence of accumulated presence, not of waste.** Content that stayed in context may have been needed the whole time. Check the evidence before changing anything.
+- **Keep an estimate distinguishable from an observation.** A report names its method and estimator version, so a replayed number is never mistaken for a recorded one.
+- **Missing information stays unknown.** It never becomes zero. An unmeasured size is reported as unknown and counted as unmeasured.
+- **The accuracy of an estimator must itself be measurable.** Ship a check with the estimate, and say what the check cannot detect.
 
 ## Public project, private evidence
 
@@ -76,7 +85,7 @@ A home for private data outside the checkout, such as `~/.reverie/`, is a candid
 
 | Stage | Useful outcome and condition for moving on |
 | --- | --- |
-| **v0.1 Observe · in development** | One read-only command finds credible leads in real OMP history. Complete the [local trial](observe.md#local-trial), check false positives and document unsupported cases. Stop here if this meets the need. |
+| **v0.1 Observe · in development** | Read-only commands find credible leads in real OMP history. Complete the [local trial](observe.md#local-trial), check false positives and document unsupported cases. Stop here if this meets the need. |
 | v0.2 Reflect | Evidence-linked proposals and inspectable diffs, with any LLM assistance explicitly chosen. Keep live files unchanged. |
 | v0.3 Evaluate | Compare baseline and candidate in isolation against representative tasks with independent verification and recorded regressions. |
 | v0.4 Distill | Extract recurring work into reviewable skills, scripts or tools. Test them against the original workflow. |

@@ -13,6 +13,7 @@
 //! ```
 mod analyze;
 mod discover;
+mod exposure;
 mod format;
 mod omp;
 mod report;
@@ -21,7 +22,9 @@ mod requests;
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::{collections::HashSet, fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
 
-pub use format::format_report;
+pub use exposure::*;
+pub use format::{exposure::format_exposure, format_report};
+pub use omp::history::Source;
 pub use report::*;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -101,24 +104,33 @@ fn iso(ms: i64) -> Result<String, InputError> {
         ))
 }
 
+/// The end of the report and the optional window before it.
+struct Selection {
+    end: i64,
+    range: Option<RangeInclusive<i64>>,
+    window: Option<Window>,
+}
+
+impl Selection {
+    fn new(last: Option<&str>, now_ms: Option<i64>) -> Result<Self, InputError> {
+        let end =
+            now_ms.unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()).timestamp_millis());
+        let range = last.map(|last| window(last, end)).transpose()?;
+        let window = match &range {
+            Some(r) => Some(Window {
+                from: iso(*r.start())?,
+                to: iso(*r.end())?,
+            }),
+            None => None,
+        };
+        Ok(Self { end, range, window })
+    }
+}
+
 /// Scan a selection synchronously. Inspect scan and diagnostics for incomplete coverage.
 /// No model calls, writes, agent activation or persistent index.
 pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
-    let end = options
-        .now_ms
-        .unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()).timestamp_millis());
-    let range = options
-        .last
-        .as_deref()
-        .map(|last| window(last, end))
-        .transpose()?;
-    let window = match &range {
-        Some(r) => Some(Window {
-            from: iso(*r.start())?,
-            to: iso(*r.end())?,
-        }),
-        None => None,
-    };
+    let Selection { end, range, window } = Selection::new(options.last.as_deref(), options.now_ms)?;
     if !(1..=MAX_SAFE_INTEGER).contains(&options.large_output_bytes) {
         return Err(InputError(
             "--large-output-bytes requires a positive integer.",

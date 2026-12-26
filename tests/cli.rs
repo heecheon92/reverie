@@ -101,6 +101,11 @@ fn invalid_arguments_stay_private() {
         &["reflect", "--group-by", "private", "--sessions", DEMO],
         &["reflect", "--group-by", "week,", "--sessions", DEMO],
         &["reflect", "--group-by", "week,week", "--sessions", DEMO],
+        &["exposure", "--group-by", "week", "--sessions", DEMO],
+        &["exposure", "--large-output-bytes=1", "--sessions", DEMO],
+        &["exposure", "--last", "1w", "--sessions", DEMO],
+        &["exposure", "--sessions", "nonexistent-private.jsonl"],
+        &["exposure", "--private"],
         &["reflect", "--private"],
         &["reflect", "--sessions", DEMO, "--sessions", "private"],
         &["reflect", "--json", "--json"],
@@ -142,6 +147,39 @@ fn accepts_equivalent_integral_thresholds() {
         );
         assert_eq!(text, include_str!("baseline/demo.txt"));
     }
+}
+
+#[test]
+fn exposure_reports_in_both_formats() {
+    let args = ["exposure", "--sessions", DEMO];
+    let text = cli(&args, 0);
+    assert!(text.starts_with("Reverie · Context exposure estimate"));
+    // One of the two demo requests reported its full context.
+    assert!(text.contains("Main requests counted 1\n  Left out 1 without reported context"));
+    let json = cli(&[&args[..], &["--json"]].concat(), 0);
+    let report: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["method"], "sessionReplay");
+    assert_eq!(report["estimatorVersion"], 1);
+    assert_eq!(report["requests"]["counted"], 1);
+    assert!(report.get("sources").is_none());
+    for output in [text, json] {
+        assert!(!output.contains("demo.jsonl"));
+        assert!(!output.contains("npm test"));
+    }
+}
+
+#[test]
+fn both_commands_agree_on_the_main_requests_in_scope() {
+    // The directory holds a complete journal and a declared fork.
+    let report = |command| -> Value {
+        let json = cli(&[command, "--sessions", "tests/fixtures", "--json"], 0);
+        serde_json::from_str(&json).unwrap()
+    };
+    let requests = &report("exposure")["requests"];
+    let split = ["counted", "unconfirmed", "unreadableCompaction"]
+        .map(|field| requests[field].as_u64().unwrap());
+    assert_eq!(split, [1, 3, 0]);
+    assert_eq!(report("reflect")["requests"]["main"]["requests"], 4);
 }
 
 #[test]

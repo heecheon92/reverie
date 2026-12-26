@@ -6,6 +6,8 @@ Reverie looks back at coding sessions to find changes worth testing in the agent
 
 **v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
 
+A second command, `reverie exposure`, estimates which stored content later requests kept carrying. It is an estimate from saved history, not a measurement of what was sent.
+
 ## Try it with synthetic data
 
 Build from the repository root with Rust 1.90+ and Cargo. No JavaScript or Python toolchain is required.
@@ -37,19 +39,25 @@ reverie reflect --sessions /path/to/session.jsonl
 reverie reflect --last 7d
 reverie reflect --sessions /path/to/project-directory --json
 reverie reflect --last 28d --group-by week,model --context-threshold 200000
-reverie reflect --help
+reverie exposure --sessions /path/to/session.jsonl
+reverie exposure --last 7d --json
+reverie --help
 ```
+
+Both commands accept the first five options. The last three belong to `reflect`, and `exposure` rejects them.
 
 | Option | Effect |
 | --- | --- |
 | `--sessions PATH` | Choose one local file, project directory or sessions root. |
 | `--exclude NAME` | Skip an exact relative file or project directory. Repeat as needed. A missed match stops analysis. |
 | `--last 7d` | Select events within a rolling window, in days or hours. Default is all dates. |
-| `--large-output-bytes N` | Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
-| `--context-threshold N` | Also count requests whose context is above N tokens. There is no default, because a useful limit depends on the model and setup. |
-| `--group-by LIST` | Add request statistics by `week`, `session` or `model`. Join them with commas to combine, as in `week,model`. Grouping by model shows the recorded provider and model names. |
-| `--json` | Include every finding and structured coverage counts. |
+| `--json` | Include every finding or element and structured coverage counts. |
 | `--show-sources` | Include private relative filenames to map S numbers to files. |
+| `--large-output-bytes N` | `reflect` only. Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
+| `--context-threshold N` | `reflect` only. Also count requests whose context is above N tokens. There is no default, because a useful limit depends on the model and setup. |
+| `--group-by LIST` | `reflect` only. Add request statistics by `week`, `session` or `model`. Join them with commas to combine, as in `week,model`. Grouping by model shows the recorded provider and model names. |
+
+**Read exposure as presence.** `reverie exposure` replays each session and adds up, for every stored piece of content, its size in each request that carried it. A small result that stayed for hundreds of requests can rank above a large one that soon left. A high number is a place to look, not proof of waste. [Context exposure](docs/exposure.md) defines the unit, the built-in check and what the estimate leaves out.
 
 **Compare like with like.** The report separates the main agent's requests from side requests such as titles, recaps and compaction. Models differ in price and context size, so use `--group-by week,model` when comparing costs across weeks. Costs are OMP's estimates from catalog prices, not your bill. [Request statistics](docs/observe.md#request-statistics) defines every number.
 
@@ -89,6 +97,7 @@ For callers in other languages, use the CLI with `--json`. The [migration record
 - [Agent guide](AGENTS.md) sets boundaries for contributors and future coding agents.
 - [Decisions and roadmap](docs/decisions.md) explains the principles, working choices and gates for changing them.
 - [Observe reference](docs/observe.md) defines the metrics, limitations and local validation procedure.
+- [Context exposure reference](docs/exposure.md) defines the exposure estimate, how replay works and its known errors.
 - [OMP source investigation](docs/omp.md) and [research comparison](docs/research.md) record the evidence behind the design.
 
 The prototype has been checked against synthetic tests and two upstream OMP histories. Personal usefulness still needs a trial on the developer's own machine. Somnia, the proposed optimization engine, belongs to a later milestone.

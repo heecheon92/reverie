@@ -1,3 +1,5 @@
+pub(crate) mod exposure;
+
 use crate::{CostMeasure, Finding, Group, Groups, Pair, Report, RequestStats, Requests};
 use std::cmp::Reverse;
 use std::fmt::{Display, Write};
@@ -238,26 +240,11 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
         );
         table.push(cells);
     }
-    let widths: Vec<_> = (0..table[0].len())
-        .map(|i| {
-            table
-                .iter()
-                .map(|r| r[i].chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
     let mut lines = vec![
         String::new(),
         "Request groups · percentiles use measured main requests".into(),
     ];
-    for cells in &table {
-        let mut line = format!("  {:<w$}", cells[0], w = widths[0]);
-        for (cell, w) in cells.iter().zip(&widths).skip(1) {
-            write!(line, "  {cell:>w$}").unwrap();
-        }
-        lines.push(line);
-    }
+    lines.extend(aligned(&table));
     if groups.rows.len() > SHOWN {
         lines.push(format!("  + {} more in --json", groups.rows.len() - SHOWN));
     }
@@ -268,6 +255,29 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// Indent rows and align every column after the first to the right.
+fn aligned(table: &[Vec<String>]) -> Vec<String> {
+    let widths: Vec<_> = (0..table[0].len())
+        .map(|i| {
+            table
+                .iter()
+                .map(|r| r[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    table
+        .iter()
+        .map(|cells| {
+            let mut line = format!("  {:<w$}", cells[0], w = widths[0]);
+            for (cell, w) in cells.iter().zip(&widths).skip(1) {
+                write!(line, "  {cell:>w$}").unwrap();
+            }
+            line
+        })
+        .collect()
 }
 
 /// Human-readable summary with up to three examples of each pattern.

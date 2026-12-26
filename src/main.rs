@@ -1,26 +1,36 @@
-use reverie::{GroupBy, ReflectOptions, format_report, reflect};
+use reverie::{
+    ExposureOptions, GroupBy, ReflectOptions, exposure, format_exposure, format_report, reflect,
+};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 const HELP: &str = "Reverie · Observe Oh My Pi sessions locally
 
-Usage: reverie reflect [options]
+Usage: reverie reflect [options]    Patterns, tokens and context per request
+       reverie exposure [options]   Estimate which content later requests carried
 
   --sessions PATH         OMP directory or one .jsonl file (default: active OMP data root)
   --exclude NAME          Skip a relative file or project directory, repeatable
   --last 7d               Rolling event window in days or hours (default: all dates)
-  --large-output-bytes N  Minimum inline text size in bytes (default: 16384)
-  --context-threshold N   Also count requests above N context tokens
-  --group-by LIST         Request statistics by week, session, model or a
-                          combination such as week,model. Shows model names
   --json                  Print complete structured evidence
   --show-sources          Include private source filenames
   -h, --help              Show this help
 
+For reflect only
+  --large-output-bytes N  Minimum inline text size in bytes (default: 16384)
+  --context-threshold N   Also count requests above N context tokens
+  --group-by LIST         Request statistics by week, session, model or a
+                          combination such as week,model. Shows model names
+
 Reads local files only. No model calls, telemetry or configuration changes.";
 
-const INVALID: &str = "Invalid options. See reverie reflect --help.";
+const INVALID: &str = "Invalid options. See reverie --help.";
+
+enum Command {
+    Reflect(ReflectOptions),
+    Exposure(ExposureOptions),
+}
 
 // The original CLI accepted any Number spelling that yielded a positive safe integer.
 fn threshold(raw: &str) -> Option<u64> {
@@ -45,13 +55,14 @@ fn dimensions(raw: &str) -> Option<Vec<GroupBy>> {
         .collect()
 }
 
-fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str> {
+fn parse(args: &[String]) -> Result<Option<(Command, bool)>, &'static str> {
     let mut args = args.iter().map(String::as_str);
-    match args.next() {
+    let reflect = match args.next() {
         None | Some("--help" | "-h") => return Ok(None),
-        Some("reflect") => {}
-        _ => return Err("Expected 'reflect'. See reverie --help."),
-    }
+        Some("reflect") => true,
+        Some("exposure") => false,
+        _ => return Err("Expected 'reflect' or 'exposure'. See reverie --help."),
+    };
 
     let mut options = ReflectOptions::default();
     let mut seen = HashSet::new();
@@ -77,9 +88,9 @@ fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str
             "--sessions" => options.sessions = Some(value()?.into()),
             "--exclude" => options.exclude.push(value()?.to_owned()),
             "--last" => options.last = Some(value()?.to_owned()),
-            "--large-output-bytes" => raw_threshold = Some(value()?),
-            "--context-threshold" => raw_context = Some(value()?),
-            "--group-by" => {
+            "--large-output-bytes" if reflect => raw_threshold = Some(value()?),
+            "--context-threshold" if reflect => raw_context = Some(value()?),
+            "--group-by" if reflect => {
                 options.group_by = dimensions(value()?)
                     .ok_or("--group-by accepts week, session and model, separated by commas.")?;
             }
@@ -99,7 +110,37 @@ fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str
             Some(threshold(raw).ok_or("--context-threshold requires a positive integer.")?);
     }
     options.show_sources = seen.contains("--show-sources");
-    Ok(Some((options, seen.contains("--json"))))
+    let command = if reflect {
+        Command::Reflect(options)
+    } else {
+        Command::Exposure(ExposureOptions {
+            sessions: options.sessions,
+            exclude: options.exclude,
+            last: options.last,
+            now_ms: options.now_ms,
+            show_sources: options.show_sources,
+        })
+    };
+    Ok(Some((command, seen.contains("--json"))))
+}
+
+/// Print a report. An analysis in which every input failed is an error.
+fn finish<T: serde::Serialize>(
+    report: &T,
+    json: bool,
+    format: fn(&T) -> String,
+    failed: bool,
+) -> ExitCode {
+    let text = if json {
+        let Ok(text) = serde_json::to_string_pretty(report) else {
+            let _ = writeln!(io::stderr(), "reverie: Could not serialize report.");
+            return ExitCode::FAILURE;
+        };
+        text
+    } else {
+        format(report)
+    };
+    emit(&text, ExitCode::from(u8::from(failed)))
 }
 
 fn emit(text: &str, status: ExitCode) -> ExitCode {
@@ -116,24 +157,26 @@ fn run() -> Result<ExitCode, String> {
         .skip(1)
         .map(|s| s.into_string().map_err(|_| INVALID))
         .collect::<Result<Vec<_>, _>>()?;
-    let Some((options, json)) = parse(&args)? else {
+    let Some((command, json)) = parse(&args)? else {
         return Ok(emit(HELP, ExitCode::SUCCESS));
     };
-    let report = reflect(&options).map_err(|e| e.to_string())?;
-    let scan = &report.scan;
-    let d = &report.diagnostics;
-    let failed = (scan.files > 0 || scan.unreadable_directories > 0)
-        && d.rejected_files + d.unreadable_files == scan.files;
-    let text = if json {
-        let Ok(text) = serde_json::to_string_pretty(&report) else {
-            let _ = writeln!(io::stderr(), "reverie: Could not serialize report.");
-            return Ok(ExitCode::FAILURE);
-        };
-        text
-    } else {
-        format_report(&report)
-    };
-    Ok(emit(&text, ExitCode::from(u8::from(failed))))
+    let failed = |files, directories, bad| (files > 0 || directories > 0) && bad == files;
+    Ok(match command {
+        Command::Reflect(options) => {
+            let report = reflect(&options).map_err(|e| e.to_string())?;
+            let (scan, d) = (&report.scan, &report.diagnostics);
+            let bad = d.rejected_files + d.unreadable_files;
+            let failed = failed(scan.files, scan.unreadable_directories, bad);
+            finish(&report, json, format_report, failed)
+        }
+        Command::Exposure(options) => {
+            let report = exposure(&options).map_err(|e| e.to_string())?;
+            let scan = &report.scan;
+            let bad = scan.rejected_files + scan.unreadable_files;
+            let failed = failed(scan.files, scan.unreadable_directories, bad);
+            finish(&report, json, format_exposure, failed)
+        }
+    })
 }
 
 fn main() -> ExitCode {
