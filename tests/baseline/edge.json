@@ -48,6 +48,38 @@
       "reported": 0
     }
   },
+  "requests": {
+    "main": {
+      "requests": 2,
+      "measured": 0,
+      "context": null,
+      "recordedCost": {
+        "sum": null,
+        "reported": 0
+      }
+    },
+    "side": {
+      "requests": 1,
+      "measured": 0,
+      "context": null,
+      "recordedCost": {
+        "sum": null,
+        "reported": 0
+      }
+    },
+    "sideByPurpose": {
+      "title": {
+        "requests": 1,
+        "measured": 0,
+        "context": null,
+        "recordedCost": {
+          "sum": null,
+          "reported": 0
+        }
+      }
+    },
+    "compactions": 0
+  },
   "diagnostics": {
     "rejectedFiles": 0,
     "unreadableFiles": 0,

@@ -1,5 +1,6 @@
 //! Byte-for-byte reference outputs captured with the TypeScript CLI at 111c227,
-//! then edited by hand where repeated reads gained a content comparison.
+//! then edited by hand where repeated reads gained a content comparison and
+//! where the model request section was added.
 //! No JavaScript runtime is used to run these checks.
 use std::process::Command;
 

@@ -42,6 +42,20 @@ A harness shapes how a model works through instructions, context, tools, memory,
 5. **Keep the abstraction small.** One selection step, one OMP reader, one analysis pass, one report and two presentations. Use concrete types until another adapter reveals which concepts actually transfer. Avoid a registry or universal event schema based on speculation. The [research review](research.md) identifies techniques worth testing later and why existing frameworks add unnecessary scope today.
 6. **Count copied entries once.** The first local trial found forks that copied their parent's history without declaring an inherited boundary, which substantially inflated every total. Reverie now skips an entry whose ID and timestamp were already counted from an earlier file. Skipping every session with a parent would lose the fork's new work, and matching IDs alone risks collisions between short IDs. The cost is one digest in memory per selected entry, and attribution that depends on file order. The same trial showed that OMP's intent label hid most repeated reads, so matching ignores it. Reconsider if OMP changes entry identity or starts declaring the boundary in every fork.
 7. **Separate unchanged repeats from refreshes.** In the first local trial, most repeated reads returned different content, typically images that had changed between reads. Listing them together buried the useful leads, so each repeat is compared with the previous matching read and unchanged ones rank first. A digest is enough for this, so no content is kept. Comparing with any earlier read would mislabel a file that changed and changed back.
+8. **Measure context per request, with main and side requests apart.** Requested by the project owner after a local trial. Dividing one combined token total by one kind of request gave a misleading average, and the most frequent side requests were not the expensive ones. Percentiles replace the average. Model names appear only when asked for, and side request purposes come from a fixed list, because both are text from the trace. The list needs an update when OMP adds a purpose. Until then the new one shows as `other`.
+9. **Combine grouping dimensions.** A change in model mix can look like a change in cost, so week and model must be available together. One option that accepts a list costs little more than single dimensions. Tags for excluding experiments would need durable storage and are not planned, because `--exclude` already removes a session by name.
+10. **Leave the context threshold to the developer.** A useful limit depends on the model, prices and setup. Reverie has no default and suggests none.
+
+An estimate of how long each tool output stays in context is a candidate for a separate change. It needs its own definition of when an output leaves the context.
+
+## Principles for analysis
+
+These apply to Reverie's reports and to every experiment that uses them.
+
+- **Check whether an outlier changes the result before removing it.** Unusual activity can be intended and can leave the result unchanged. Compare with and without it, report both, and keep it unless there is a reason beyond being unusual.
+- **Separate compliance from outcome.** Showing that a setting took effect is not evidence that it helped. Fewer requests above a context limit confirm the limit. Whether the work became cheaper or better is a separate measurement.
+- **Compare like with like.** Hold the model fixed, or group by it, before attributing a difference in cost or context to anything else.
+- **State the unit and the denominator.** Every rate names what it counts, what it divides by and what is missing.
 
 ## Public project, private evidence
 

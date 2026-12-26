@@ -15,6 +15,9 @@ pub struct Report {
     pub scan: Scan,
     pub summary: Summary,
     pub usage: Usage,
+    pub requests: Requests,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Groups>,
     pub diagnostics: Diagnostics,
     pub findings: Vec<Finding>,
     pub suggestions: IndexMap<&'static str, &'static str>,
@@ -97,6 +100,100 @@ impl Usage {
         self.cache_write.add(write);
         self.total_tokens.add(total);
     }
+}
+
+/// Recorded model requests. An assistant message is a main request and a
+/// `model_usage` record is a side request.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Requests {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_threshold: Option<u64>,
+    pub main: RequestStats,
+    pub side: RequestStats,
+    pub side_by_purpose: IndexMap<&'static str, RequestStats>,
+    /// Compaction entries, which are events and not requests.
+    pub compactions: usize,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestStats {
+    pub requests: usize,
+    /// Requests with a usable context size, the denominator for `context`.
+    pub measured: usize,
+    /// None when nothing was measured.
+    pub context: Option<ContextStats>,
+    pub recorded_cost: CostMeasure,
+}
+
+/// Input, cache read and cache write tokens per measured request.
+/// Percentiles use the nearest rank, so each one is an observed value.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextStats {
+    pub sum: u128,
+    pub p50: u64,
+    pub p90: u64,
+    pub p95: u64,
+    pub max: u64,
+    /// Measured requests strictly above the chosen threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over_threshold: Option<usize>,
+}
+
+/// US dollars as OMP estimated them from catalog prices. Not a bill.
+#[derive(Debug, Default, Serialize)]
+pub struct CostMeasure {
+    pub sum: Option<f64>,
+    pub reported: usize,
+}
+
+impl CostMeasure {
+    pub(crate) fn add(&mut self, cost: Option<f64>) {
+        if let Some(cost) = cost {
+            *self.sum.get_or_insert(0.0) += cost;
+            self.reported += 1;
+        }
+    }
+
+    /// Hide floating point noise below a millionth of a dollar.
+    pub(crate) fn rounded(mut self) -> Self {
+        self.sum = self.sum.map(|n| (n * 1e6).round() / 1e6);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupBy {
+    Week,
+    Session,
+    Model,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Groups {
+    pub by: Vec<GroupBy>,
+    /// Records without a place in the requested grouping, such as undated ones.
+    pub ungrouped: usize,
+    pub rows: Vec<Group>,
+}
+
+/// One row, with a field for each requested dimension.
+#[derive(Debug, Serialize)]
+pub struct Group {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week: Option<Window>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// `provider/model` as recorded. Untrusted text from the trace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub main: RequestStats,
+    pub side: RequestStats,
+    /// None when grouping by model, because compactions do not name one.
+    pub compactions: Option<usize>,
 }
 
 #[derive(Debug, Default, Serialize)]

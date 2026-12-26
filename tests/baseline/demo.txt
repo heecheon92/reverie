@@ -14,6 +14,10 @@ Reported tokens · Assistant messages 2 · Auxiliary calls 0
   Cache write  0 (partial, 1/2)
   Total        200 (partial, 1/2)
 
+Model requests · Main 2 · Side 0 · Compactions 0
+  Main context  P50 170 · P90 170 · P95 170 · Max 170 (measured 1/2)
+  Main cost     unavailable
+
 Worth checking · evidence uses call→result or result line numbers
 
 Repeated reads

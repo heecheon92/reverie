@@ -25,13 +25,55 @@ The summary counts successful read results and recorded bash errors even if the 
 
 **Token coverage.** For each field, sum nonnegative safe integer counters across assistant messages and auxiliary `model_usage` records together. The denominator is the number of those records in scope. A missing field contributes no observation. Zero is retained. A partial sum describes only reporting records. Never reconstruct `totalTokens` from components. OMP or a provider may already have estimated or filled values. Compare only compatible accounting conventions. These figures cannot establish billing, full context, success or savings.
 
+## Request statistics
+
+[Request statistics](../src/requests.rs) describe how much context each model call carried. The observation unit is one recorded request, not a user turn, task or session.
+
+| Record | Counted as |
+| --- | --- |
+| `message` with role `assistant` | One main request, including failed and aborted ones |
+| `model_usage` | One side request, grouped by the purpose OMP recorded. Any suffix after a colon is dropped, so `compaction:remote` counts as `compaction`. Names Reverie does not know become `other`, which keeps unexpected text out of reports |
+| `compaction` | An event, counted separately. The model call that wrote the summary may also appear as a side request |
+| User messages, tool results, `bashExecution`, `custom` and all other records | Not a request |
+
+A side request can run on a remote service or a small local model. It can also be a cache refresh that generates no answer. OMP decides what to record, so calls it does not log are missing here. Child agent sessions are not included.
+
+**Context size** is `input` plus `cacheRead` plus `cacheWrite` for one request. Output is not part of it. A request is *measured* when all three counters are valid and their sum is above zero. Failed calls and local helpers often report only zeros, which says nothing about their context. They stay in the request count but never enter a percentile as zero.
+
+**Percentiles** use the nearest rank. Sort the n measured sizes and take the value at position ⌈p × n / 100⌉, counting from one. Nothing is interpolated, so each percentile is a size that occurred. With fewer than 20 measured requests, P95 equals the maximum. Check `measured` before reading much into a small group.
+
+| Number | Denominator |
+| --- | --- |
+| P50, P90, P95, maximum and context sum | Measured requests of that kind, with main and side always separate |
+| Share above `--context-threshold` | Measured requests of that kind. Only sizes strictly above the threshold count |
+| Per main cost | Main requests with a recorded cost |
+
+**Recorded cost** sums `usage.cost.total`, which OMP estimates in US dollars from catalog prices. It is not a bill and ignores subscriptions. Zero is kept. A missing or invalid value contributes nothing and lowers `reported`.
+
+**Groups.** `--group-by` splits the same requests by `week`, `session`, `model` or a combination.
+
+- A week is a seven-day period counted back from the end of the report, not a calendar week. It includes its first instant, and the latest week also includes the end. The oldest one is cut short when `--last` is not a multiple of seven days. Weeks without records are not listed. Undated or future records can appear without `--last`. They stay in the totals and count as `ungrouped`.
+- A session row covers one selected file after copied entries are removed, so a fork shows only its own work.
+- A model is the recorded provider and model, or `unknown`. The same model through two providers makes two rows, because prices can differ. Compaction entries name no model, so their count is unavailable in these rows.
+
+Text tables show percentiles for main requests and up to 20 rows. JSON has the same statistics for side requests and every row.
+
+### Reading a change
+
+A setting that limits context raises two separate questions.
+
+1. **Did the limit take effect?** The share above the threshold answers this. A falling share shows the setting works, and nothing more.
+2. **Did the work improve?** Compare recorded cost, compactions and signs of repeated work, within the same model and for similar tasks. A smaller context can cost more in total if the agent has to compact more often or look things up again. Session files do not say whether a task succeeded, so that needs a separate check.
+
+Check whether an outlier changes the result before removing it. Run the comparison again with `--exclude` and report both versions.
+
 ## Interface and privacy
 
-The Rust `ReflectOptions` fields are `sessions` (optional path), `exclude` (vector of names), `last` (optional duration string), `large_output_bytes`, `show_sources` and an optional `now_ms` end time in epoch milliseconds for reproducible windows. Use `Default::default()` for omitted fields. JSON keeps camelCase keys. See [the CLI](../README.md) for defaults. Supply an explicit directory in scripts to avoid accidental selection. The library rejects invalid inputs with `InputError`. Inspect coverage on every successful return.
+The Rust `ReflectOptions` fields are `sessions` (optional path), `exclude` (vector of names), `last` (optional duration string), `large_output_bytes`, `context_threshold` (optional tokens), `group_by` (vector of dimensions), `show_sources` and an optional `now_ms` end time in epoch milliseconds for reproducible windows. Use `Default::default()` for omitted fields. JSON keeps camelCase keys. See [the CLI](../README.md) for defaults. Supply an explicit directory in scripts to avoid accidental selection. The library rejects invalid inputs with `InputError`. Inspect coverage on every successful return.
 
-Report schema 1 is provisional. It includes `window` (UTC bounds or null), `largeOutputBytes`, `scan`, `summary`, `usage` per field as `{sum, reported}` (null sum if absent), `diagnostics`, `findings` and `suggestions` keyed by finding kind. A group contains `session` and `evidence` with call and result line numbers. Large outputs carry `session`, `result` and `bytes`. `scan.copied` and `diagnostics.copiedEntriesSkipped` appear only when nonzero. `summary.repeatedReadsSameContent` and `summary.repeatedReadsChanged` split the repeats, and any remainder was not comparable. A repeated read's pair carries `sameContent` when it could be compared with the previous one. Text shows the top three per kind and up to four pairs each, listing repeated reads with the most same-content repeats first. JSON keeps all evidence.
+Report schema 1 is provisional. It includes `window` (UTC bounds or null), `largeOutputBytes`, `scan`, `summary`, `usage` per field as `{sum, reported}` (null sum if absent), `requests`, `diagnostics`, `findings` and `suggestions` keyed by finding kind. `requests` holds `main`, `side`, `sideByPurpose` and `compactions`. Each set of statistics is `{requests, measured, context, recordedCost}`, where `context` is null if nothing was measured. `contextThreshold`, `overThreshold` and `groups` appear only when requested. Grouping by model adds recorded provider and model names, which can identify a private deployment. A finding for repeated reads or recurring errors contains `session` and `evidence` with call and result line numbers. Large outputs carry `session`, `result` and `bytes`. `scan.copied` and `diagnostics.copiedEntriesSkipped` appear only when nonzero. `summary.repeatedReadsSameContent` and `summary.repeatedReadsChanged` split the repeats, and any remainder was not comparable. A repeated read's pair carries `sameContent` when it could be compared with the previous one. Text shows the top three per kind and up to four pairs each, listing repeated reads with the most same-content repeats first. JSON keeps all evidence.
 
-Aliases such as `S2` refer to positions in the selected file list before parsing or filtering by time. They may change between runs. Use `--show-sources` to include the private `sources` map for analyzed sessions. Even a relative filename can contain a project path, timestamp or user-assigned title. Handle every report as private. The reader decodes full records transiently and keeps compact events for one file at a time, including temporary comparison digests. Memory also grows with file count and the number of findings. Reverie keeps no persistent index. Shell history, terminal scrollback and redirected files remain under the user's control.
+Aliases such as `S2` refer to positions in the selected file list before parsing or filtering by time. They may change between runs. Use `--show-sources` to include the private `sources` map for analyzed sessions. Even a relative filename can contain a project path, timestamp or user-assigned title. Handle every report as private. The reader decodes full records transiently and keeps compact events for one file at a time, including temporary comparison digests. Memory also grows with the number of files, findings and model requests. Reverie keeps no persistent index. Shell history, terminal scrollback and redirected files remain under the user's control.
 
 CLI exit codes are 0 for a completed scan (including empty selections and partial coverage), 1 for analysis failure or when all discovered inputs are unreadable or rejected, and 2 for invalid options or source selection. A partial scan reports omissions. An all-rejected scan still prints its report.
 

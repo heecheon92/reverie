@@ -48,6 +48,34 @@
       "reported": 1
     }
   },
+  "requests": {
+    "main": {
+      "requests": 2,
+      "measured": 1,
+      "context": {
+        "sum": 170,
+        "p50": 170,
+        "p90": 170,
+        "p95": 170,
+        "max": 170
+      },
+      "recordedCost": {
+        "sum": null,
+        "reported": 0
+      }
+    },
+    "side": {
+      "requests": 0,
+      "measured": 0,
+      "context": null,
+      "recordedCost": {
+        "sum": null,
+        "reported": 0
+      }
+    },
+    "sideByPurpose": {},
+    "compactions": 0
+  },
   "diagnostics": {
     "rejectedFiles": 0,
     "unreadableFiles": 0,

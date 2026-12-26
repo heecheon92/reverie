@@ -16,6 +16,7 @@ mod discover;
 mod format;
 mod omp;
 mod report;
+mod requests;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::{collections::HashSet, fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
@@ -35,6 +36,11 @@ pub struct ReflectOptions {
     /// Fixed end of the window in epoch milliseconds for reproducible reports.
     pub now_ms: Option<i64>,
     pub large_output_bytes: u64,
+    /// Count requests whose context is above this many tokens. None skips the count.
+    pub context_threshold: Option<u64>,
+    /// Dimensions for request statistics. Combine them to compare like with like.
+    /// Grouping by model opts in to recorded provider and model names.
+    pub group_by: Vec<GroupBy>,
     /// Opt in to private, relative source filenames.
     pub show_sources: bool,
 }
@@ -47,6 +53,8 @@ impl Default for ReflectOptions {
             last: None,
             now_ms: None,
             large_output_bytes: 16_384,
+            context_threshold: None,
+            group_by: Vec::new(),
             show_sources: false,
         }
     }
@@ -64,7 +72,7 @@ impl fmt::Display for InputError {
 
 impl std::error::Error for InputError {}
 
-fn window(last: &str, now_ms: Option<i64>) -> Result<RangeInclusive<i64>, InputError> {
+fn window(last: &str, end: i64) -> Result<RangeInclusive<i64>, InputError> {
     const BAD: InputError = InputError("Use a positive duration such as --last 7d or --last 24h.");
     let (digits, unit) = if let Some(days) = last.strip_suffix('d') {
         (days, 86_400_000)
@@ -81,7 +89,6 @@ fn window(last: &str, now_ms: Option<i64>) -> Result<RangeInclusive<i64>, InputE
         .ok()
         .and_then(|n| n.checked_mul(unit))
         .ok_or(BAD)?;
-    let end = now_ms.unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()).timestamp_millis());
     let start = end.checked_sub(delta).ok_or(BAD)?;
     Ok(start..=end)
 }
@@ -97,10 +104,13 @@ fn iso(ms: i64) -> Result<String, InputError> {
 /// Scan a selection synchronously. Inspect scan and diagnostics for incomplete coverage.
 /// No model calls, writes, agent activation or persistent index.
 pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
+    let end = options
+        .now_ms
+        .unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()).timestamp_millis());
     let range = options
         .last
         .as_deref()
-        .map(|last| window(last, options.now_ms))
+        .map(|last| window(last, end))
         .transpose()?;
     let window = match &range {
         Some(r) => Some(Window {
@@ -113,6 +123,18 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         return Err(InputError(
             "--large-output-bytes requires a positive integer.",
         ));
+    }
+    if options
+        .context_threshold
+        .is_some_and(|n| !(1..=MAX_SAFE_INTEGER).contains(&n))
+    {
+        return Err(InputError(
+            "--context-threshold requires a positive integer.",
+        ));
+    }
+    let by = &options.group_by;
+    if (1..by.len()).any(|i| by[..i].contains(&by[i])) {
+        return Err(InputError("--group-by accepts each dimension once."));
     }
     let found = discover::discover(options.sessions.as_deref(), &options.exclude)?;
     let mut report = Report {
@@ -127,15 +149,19 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         },
         summary: Summary::default(),
         usage: Usage::default(),
+        requests: Requests::default(),
+        groups: None,
         diagnostics: Diagnostics::default(),
         findings: Vec::new(),
         suggestions: Default::default(),
         sources: options.show_sources.then(Default::default),
     };
     let mut seen = HashSet::new();
+    let mut log = requests::Log::default();
+    let models = by.contains(&GroupBy::Model);
     for (index, source) in found.files.into_iter().enumerate() {
         let d = &mut report.diagnostics;
-        let session = match omp::read_session(&source.path, range.as_ref(), &mut seen) {
+        let session = match omp::read_session(&source.path, range.as_ref(), models, &mut seen) {
             Ok(Some(s)) => s,
             Ok(None) => {
                 d.rejected_files += 1;
@@ -164,11 +190,21 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
             continue;
         }
         d.parent_sessions += usize::from(session.parent);
-        let alias = format!("S{}", index + 1);
+        let number = index + 1;
+        log.requests
+            .extend(session.requests.into_iter().map(|r| (number, r)));
+        log.compactions
+            .extend(session.compactions.into_iter().map(|t| (number, t)));
+        let alias = format!("S{number}");
         if let Some(sources) = &mut report.sources {
             sources.insert(alias.clone(), source.relative);
         }
         analyze::analyze(session.events, &alias, &mut report);
+    }
+    report.requests = log.summarize(options.context_threshold);
+    if !by.is_empty() {
+        let start = range.as_ref().map(|r| *r.start());
+        report.groups = Some(log.group(by, options.context_threshold, start, end)?);
     }
     for f in &report.findings {
         report.suggestions.insert(f.kind(), f.suggestion());

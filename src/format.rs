@@ -1,4 +1,4 @@
-use crate::{Finding, Pair, Report};
+use crate::{CostMeasure, Finding, Group, Groups, Pair, Report, RequestStats, Requests};
 use std::cmp::Reverse;
 use std::fmt::{Display, Write};
 
@@ -93,6 +93,183 @@ fn quote_path(path: &str) -> String {
     result
 }
 
+fn dollars(amount: f64, decimals: usize) -> String {
+    let text = format!("{amount:.decimals$}");
+    let (whole, fraction) = text.split_once('.').expect("decimals");
+    format!("${}.{fraction}", number(whole))
+}
+
+fn cost(measure: &CostMeasure, requests: usize) -> String {
+    match measure.sum {
+        None => "unavailable".into(),
+        Some(sum) if measure.reported == requests => dollars(sum, 2),
+        Some(sum) => format!(
+            "{} (partial, {}/{requests})",
+            dollars(sum, 2),
+            measure.reported
+        ),
+    }
+}
+
+fn over(stats: &RequestStats) -> Option<String> {
+    let n = stats.context.as_ref()?.over_threshold?;
+    Some(format!(
+        "{} ({:.1}%)",
+        number(n),
+        n as f64 * 100.0 / stats.measured as f64
+    ))
+}
+
+fn context_line(stats: &RequestStats) -> String {
+    let Some(c) = &stats.context else {
+        return "unavailable".into();
+    };
+    let mut line = format!(
+        "P50 {} · P90 {} · P95 {} · Max {}",
+        number(c.p50),
+        number(c.p90),
+        number(c.p95),
+        number(c.max)
+    );
+    if stats.measured < stats.requests {
+        write!(line, " (measured {}/{})", stats.measured, stats.requests).unwrap();
+    }
+    line
+}
+
+fn request_lines(r: &Requests) -> Vec<String> {
+    let mut lines = vec![
+        String::new(),
+        format!(
+            "Model requests · Main {} · Side {} · Compactions {}",
+            number(r.main.requests),
+            number(r.side.requests),
+            number(r.compactions)
+        ),
+    ];
+    for (label, stats) in [("Main", &r.main), ("Side", &r.side)] {
+        if stats.requests == 0 {
+            continue;
+        }
+        lines.push(format!("  {label} context  {}", context_line(stats)));
+        if let (Some(over), Some(threshold)) = (over(stats), r.context_threshold) {
+            lines.push(format!(
+                "    Above {} tokens  {over} of measured",
+                number(threshold)
+            ));
+        }
+        lines.push(format!(
+            "  {label} cost     {}",
+            cost(&stats.recorded_cost, stats.requests)
+        ));
+    }
+    if !r.side_by_purpose.is_empty() {
+        lines.push("  Side requests by purpose".into());
+        for (purpose, stats) in r.side_by_purpose.iter().take(8) {
+            let median = stats
+                .context
+                .as_ref()
+                .map_or("unavailable".into(), |c| number(c.p50));
+            lines.push(format!(
+                "    {purpose} {} · P50 context {median} · Cost {}",
+                number(stats.requests),
+                cost(&stats.recorded_cost, stats.requests)
+            ));
+        }
+        if r.side_by_purpose.len() > 8 {
+            lines.push(format!(
+                "    + {} more in --json",
+                r.side_by_purpose.len() - 8
+            ));
+        }
+    }
+    lines
+}
+
+fn group_label(row: &Group) -> String {
+    let mut parts = Vec::new();
+    if let Some(week) = &row.week {
+        parts.push(format!("{} to {}", &week.from[..10], &week.to[..10]));
+    }
+    parts.extend(row.session.clone());
+    if let Some(model) = &row.model {
+        // Model names are untrusted text. Escape them and drop the added quotes.
+        let quoted = quote_path(model);
+        parts.push(quoted[1..quoted.len() - 1].into());
+    }
+    parts.join(" · ")
+}
+
+fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
+    const SHOWN: usize = 20;
+    let dash = || String::from("–");
+    let mut table = vec![vec![
+        "Group".into(),
+        "Main".into(),
+        "P50".into(),
+        "P90".into(),
+        "P95".into(),
+        "Max".into(),
+    ]];
+    table[0].extend(threshold.map(|n| format!("Above {}", number(n))));
+    table[0].extend(["Compactions", "Main cost", "Per main", "Side", "Side cost"].map(Into::into));
+    for row in groups.rows.iter().take(SHOWN) {
+        let mut cells = vec![group_label(row), number(row.main.requests)];
+        match &row.main.context {
+            Some(c) => cells.extend([c.p50, c.p90, c.p95, c.max].map(number)),
+            None => cells.extend([dash(), dash(), dash(), dash()]),
+        }
+        if threshold.is_some() {
+            cells.push(over(&row.main).unwrap_or_else(dash));
+        }
+        cells.push(row.compactions.map_or_else(dash, number));
+        let main = &row.main.recorded_cost;
+        cells.push(main.sum.map_or_else(dash, |sum| dollars(sum, 2)));
+        cells.push(
+            main.sum
+                .map_or_else(dash, |sum| dollars(sum / main.reported as f64, 3)),
+        );
+        cells.push(number(row.side.requests));
+        cells.push(
+            row.side
+                .recorded_cost
+                .sum
+                .map_or_else(dash, |sum| dollars(sum, 2)),
+        );
+        table.push(cells);
+    }
+    let widths: Vec<_> = (0..table[0].len())
+        .map(|i| {
+            table
+                .iter()
+                .map(|r| r[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut lines = vec![
+        String::new(),
+        "Request groups · percentiles use measured main requests".into(),
+    ];
+    for cells in &table {
+        let mut line = format!("  {:<w$}", cells[0], w = widths[0]);
+        for (cell, w) in cells.iter().zip(&widths).skip(1) {
+            write!(line, "  {cell:>w$}").unwrap();
+        }
+        lines.push(line);
+    }
+    if groups.rows.len() > SHOWN {
+        lines.push(format!("  + {} more in --json", groups.rows.len() - SHOWN));
+    }
+    if groups.ungrouped > 0 {
+        lines.push(format!(
+            "  {} records without a usable date left out",
+            number(groups.ungrouped)
+        ));
+    }
+    lines
+}
+
 /// Human-readable summary with up to three examples of each pattern.
 /// Serialize the report as JSON for complete evidence.
 pub fn format_report(report: &Report) -> String {
@@ -162,6 +339,10 @@ pub fn format_report(report: &Report) -> String {
                 Some(n) => format!("{} (partial, {}/{count})", number(n), measure.reported),
             };
             lines.push(format!("  {label:<12} {value}"));
+        }
+        lines.extend(request_lines(&report.requests));
+        if let Some(groups) = &report.groups {
+            lines.extend(group_lines(groups, report.requests.context_threshold));
         }
     }
     let notes = [

@@ -1,4 +1,5 @@
 //! Adapt the on-disk journal without initializing OMP or following references.
+use crate::requests::{Request, purpose};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -47,6 +48,9 @@ pub(crate) enum Event {
 #[derive(Default)]
 pub(crate) struct Session {
     pub events: Vec<(usize, Event)>,
+    pub requests: Vec<Request>,
+    /// Times of compaction entries. They are not activity on their own.
+    pub compactions: Vec<Option<i64>>,
     pub has_activity: bool,
     pub parent: bool,
     pub malformed: usize,
@@ -117,6 +121,26 @@ fn tokens(record: &Object) -> Tokens {
         get::<f64>(&usage, k)
             .filter(|n| n.fract() == 0.0 && (0.0..=crate::MAX_SAFE_INTEGER as f64).contains(n))
             .map(|n| n as u64)
+    })
+}
+
+// All three counters are needed, and a call that failed early or a local helper
+// reports only zeros. Neither says how large the context was.
+fn context(usage: &Tokens) -> Option<u64> {
+    let [input, _, read, write, _] = *usage;
+    Some(input? + read? + write?).filter(|n| *n > 0)
+}
+
+fn cost(record: &Object) -> Option<f64> {
+    let usage: Object = get(record, "usage")?;
+    get::<f64>(&get(&usage, "cost")?, "total").filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn model(record: &Object) -> Option<String> {
+    let model = id(record, "model")?;
+    Some(match id(record, "provider") {
+        Some(provider) => format!("{provider}/{model}"),
+        None => model,
     })
 }
 
@@ -262,9 +286,11 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
 const MAX_LINE: usize = 16 * 1024 * 1024;
 
 /// Skip entries in `seen` and add the selected ones once the file is accepted.
+/// Keep model names only if `models` asks for them.
 pub(crate) fn read_session(
     path: &Path,
     range: Option<&RangeInclusive<i64>>,
+    models: bool,
     seen: &mut HashSet<Key>,
 ) -> io::Result<Option<Session>> {
     let mut reader = BufReader::new(crate::discover::open_journal(path)?);
@@ -337,9 +363,22 @@ pub(crate) fn read_session(
             continue;
         }
         let key = entry_key(&entry);
+        let compaction = kind == "compaction";
         if key.is_some_and(|k| seen.contains(&k)) {
-            session.has_activity = true;
-            session.copied += 1;
+            if !compaction {
+                session.has_activity = true;
+                session.copied += 1;
+            }
+            continue;
+        }
+        let selected =
+            |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms)));
+        if compaction {
+            let time = timestamp(&entry, &Object::new());
+            if selected(time) {
+                session.compactions.push(time);
+                fresh.extend(key);
+            }
             continue;
         }
         let msg = get::<Object>(&entry, "message").unwrap_or_default();
@@ -357,7 +396,24 @@ pub(crate) fn read_session(
         session.has_activity = true;
         let time = timestamp(&entry, &msg);
         session.undated += usize::from(time.is_none());
-        if range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms))) {
+        if selected(time) {
+            let request = match &event {
+                Event::Assistant { usage, .. } => Some((usage, &msg, None)),
+                Event::Auxiliary(usage) => {
+                    let raw = id(&entry, "purpose");
+                    Some((usage, &entry, Some(purpose(raw.as_deref()))))
+                }
+                _ => None,
+            };
+            if let Some((usage, record, purpose)) = request {
+                session.requests.push(Request {
+                    time,
+                    purpose,
+                    context: context(usage),
+                    cost: cost(record),
+                    model: models.then(|| model(record)).flatten(),
+                });
+            }
             session.events.push((line, event));
             fresh.extend(key);
         }

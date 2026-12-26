@@ -96,6 +96,11 @@ fn invalid_arguments_stay_private() {
         &["reflect", "--last", "1w", "--sessions", DEMO],
         &["reflect", "--large-output-bytes", "-1"],
         &["reflect", "--large-output-bytes=private"],
+        &["reflect", "--context-threshold", "0", "--sessions", DEMO],
+        &["reflect", "--context-threshold=private"],
+        &["reflect", "--group-by", "private", "--sessions", DEMO],
+        &["reflect", "--group-by", "week,", "--sessions", DEMO],
+        &["reflect", "--group-by", "week,week", "--sessions", DEMO],
         &["reflect", "--private"],
         &["reflect", "--sessions", DEMO, "--sessions", "private"],
         &["reflect", "--json", "--json"],
@@ -137,6 +142,29 @@ fn accepts_equivalent_integral_thresholds() {
         );
         assert_eq!(text, include_str!("baseline/demo.txt"));
     }
+}
+
+#[test]
+fn request_options_reach_both_formats() {
+    let args = [
+        "reflect",
+        "--sessions",
+        DEMO,
+        "--context-threshold",
+        "1e2",
+        "--group-by=session,model",
+    ];
+    let text = cli(&args, 0);
+    assert!(text.contains("Above 100 tokens  1 (100.0%) of measured"));
+    assert!(text.contains("S1 · unknown"));
+    let json = cli(&[&args[..], &["--json"]].concat(), 0);
+    let report: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["requests"]["contextThreshold"], 100);
+    assert_eq!(report["groups"]["by"][1], "model");
+    assert_eq!(
+        report["groups"]["rows"][0]["main"]["context"]["overThreshold"],
+        1
+    );
 }
 
 #[cfg(unix)]

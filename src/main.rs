@@ -1,4 +1,4 @@
-use reverie::{ReflectOptions, format_report, reflect};
+use reverie::{GroupBy, ReflectOptions, format_report, reflect};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -11,6 +11,9 @@ Usage: reverie reflect [options]
   --exclude NAME          Skip a relative file or project directory, repeatable
   --last 7d               Rolling event window in days or hours (default: all dates)
   --large-output-bytes N  Minimum inline text size in bytes (default: 16384)
+  --context-threshold N   Also count requests above N context tokens
+  --group-by LIST         Request statistics by week, session, model or a
+                          combination such as week,model. Shows model names
   --json                  Print complete structured evidence
   --show-sources          Include private source filenames
   -h, --help              Show this help
@@ -31,6 +34,17 @@ fn threshold(raw: &str) -> Option<u64> {
     (numeric.fract() == 0.0 && numeric > 0.0).then_some(numeric as u64)
 }
 
+fn dimensions(raw: &str) -> Option<Vec<GroupBy>> {
+    raw.split(',')
+        .map(|name| match name {
+            "week" => Some(GroupBy::Week),
+            "session" => Some(GroupBy::Session),
+            "model" => Some(GroupBy::Model),
+            _ => None,
+        })
+        .collect()
+}
+
 fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str> {
     let mut args = args.iter().map(String::as_str);
     match args.next() {
@@ -42,6 +56,7 @@ fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str
     let mut options = ReflectOptions::default();
     let mut seen = HashSet::new();
     let mut raw_threshold = None;
+    let mut raw_context = None;
     while let Some(arg) = args.next() {
         if arg == "--" && args.len() == 0 {
             break;
@@ -63,6 +78,11 @@ fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str
             "--exclude" => options.exclude.push(value()?.to_owned()),
             "--last" => options.last = Some(value()?.to_owned()),
             "--large-output-bytes" => raw_threshold = Some(value()?),
+            "--context-threshold" => raw_context = Some(value()?),
+            "--group-by" => {
+                options.group_by = dimensions(value()?)
+                    .ok_or("--group-by accepts week, session and model, separated by commas.")?;
+            }
             "--json" | "--help" | "--show-sources" if inline.is_none() => {}
             _ => return Err(INVALID),
         }
@@ -73,6 +93,10 @@ fn parse(args: &[String]) -> Result<Option<(ReflectOptions, bool)>, &'static str
     if let Some(raw) = raw_threshold {
         options.large_output_bytes =
             threshold(raw).ok_or("--large-output-bytes requires a positive integer.")?;
+    }
+    if let Some(raw) = raw_context {
+        options.context_threshold =
+            Some(threshold(raw).ok_or("--context-threshold requires a positive integer.")?);
     }
     options.show_sources = seen.contains("--show-sources");
     Ok(Some((options, seen.contains("--json"))))

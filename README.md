@@ -4,7 +4,7 @@ Local retrospectives for coding agents.
 
 Reverie looks back at coding sessions to find changes worth testing in the agent's instructions, context, tools and workflow. The long-term aim is to improve the harness while keeping the model interchangeable and the developer in control.
 
-**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs and reported token usage. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
+**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
 
 ## Try it with synthetic data
 
@@ -36,6 +36,7 @@ Run the binary where your OMP history already lives. Use the executable built ab
 reverie reflect --sessions /path/to/session.jsonl
 reverie reflect --last 7d
 reverie reflect --sessions /path/to/project-directory --json
+reverie reflect --last 28d --group-by week,model --context-threshold 200000
 reverie reflect --help
 ```
 
@@ -45,8 +46,12 @@ reverie reflect --help
 | `--exclude NAME` | Skip an exact relative file or project directory. Repeat as needed. A missed match stops analysis. |
 | `--last 7d` | Select events within a rolling window, in days or hours. Default is all dates. |
 | `--large-output-bytes N` | Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
+| `--context-threshold N` | Also count requests whose context is above N tokens. There is no default, because a useful limit depends on the model and setup. |
+| `--group-by LIST` | Add request statistics by `week`, `session` or `model`. Join them with commas to combine, as in `week,model`. Grouping by model shows the recorded provider and model names. |
 | `--json` | Include every finding and structured coverage counts. |
 | `--show-sources` | Include private relative filenames to map S numbers to files. |
+
+**Compare like with like.** The report separates the main agent's requests from side requests such as titles, recaps and compaction. Models differ in price and context size, so use `--group-by week,model` when comparing costs across weeks. Costs are OMP's estimates from catalog prices, not your bill. [Request statistics](docs/observe.md#request-statistics) defines every number.
 
 **Keep reports private.** Reverie reads selected files in memory. It never executes their contents, changes agent settings, saves a copy or sends data out. Both formats omit commands, read targets, conversations, tool output, IDs and filenames by default. Counts, line references and time windows can still reveal activity. See [scope and interpretation](docs/observe.md) before comparing results.
 
