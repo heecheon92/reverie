@@ -18,7 +18,7 @@ mod omp;
 mod report;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use std::{fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
+use std::{collections::HashSet, fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
 
 pub use format::format_report;
 pub use report::*;
@@ -132,9 +132,10 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         suggestions: Default::default(),
         sources: options.show_sources.then(Default::default),
     };
+    let mut seen = HashSet::new();
     for (index, source) in found.files.into_iter().enumerate() {
         let d = &mut report.diagnostics;
-        let session = match omp::read_session(&source.path, range.as_ref()) {
+        let session = match omp::read_session(&source.path, range.as_ref(), &mut seen) {
             Ok(Some(s)) => s,
             Ok(None) => {
                 d.rejected_files += 1;
@@ -148,13 +149,18 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         d.malformed += session.malformed;
         d.oversized += session.oversized;
         d.inherited_entries_skipped += session.inherited;
+        d.copied_entries_skipped += session.copied;
         d.missing_timestamp += session.undated;
         if !session.has_activity {
             report.scan.empty += 1;
             continue;
         }
         if session.events.is_empty() {
-            report.scan.outside_window += 1;
+            if session.copied > 0 {
+                report.scan.copied += 1;
+            } else {
+                report.scan.outside_window += 1;
+            }
             continue;
         }
         d.parent_sessions += usize::from(session.parent);

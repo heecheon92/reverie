@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, BufRead, BufReader, Read},
     ops::RangeInclusive,
     path::Path,
@@ -50,6 +50,7 @@ pub(crate) struct Session {
     pub malformed: usize,
     pub oversized: usize,
     pub inherited: usize,
+    pub copied: usize,
     pub undated: usize,
 }
 
@@ -126,6 +127,13 @@ fn is_uri(path: &str) -> bool {
     })
 }
 
+// Forks and copied journals repeat entries verbatim. Short entry IDs alone could
+// collide across sessions, so an entry without its own timestamp has no identity.
+fn entry_key(entry: &Object) -> Option<Key> {
+    let identity = (id(entry, "id")?, id(entry, "timestamp")?);
+    Some(Sha256::digest(serde_json::to_vec(&identity).ok()?).into())
+}
+
 // Hash only the comparison fields. No command or path survives the record.
 fn comparison_key(name: &str, block: &Object) -> Option<Key> {
     let args: Object = get(block, "arguments")?;
@@ -137,6 +145,10 @@ fn comparison_key(name: &str, block: &Object) -> Option<Key> {
             // Sorting keys preserves range distinctions regardless of JSON field order.
             let mut fields = std::collections::BTreeMap::new();
             for (key, raw) in args {
+                // OMP's free-text intent label varies between otherwise equal requests.
+                if key == "i" {
+                    continue;
+                }
                 if raw.get().starts_with(['[', '{']) {
                     return None;
                 }
@@ -235,15 +247,19 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
 
 // Limit the allocation even if a damaged journal has no line breaks.
 const MAX_LINE: usize = 16 * 1024 * 1024;
+
+/// Skip entries in `seen` and add the selected ones once the file is accepted.
 pub(crate) fn read_session(
     path: &Path,
     range: Option<&RangeInclusive<i64>>,
+    seen: &mut HashSet<Key>,
 ) -> io::Result<Option<Session>> {
     let mut reader = BufReader::new(crate::discover::open_journal(path)?);
     let mut buf = Vec::new();
     let mut session = Session::default();
     let mut header = false;
     let mut inherited = None;
+    let mut fresh = Vec::new();
     for line in 1.. {
         buf.clear();
         if reader
@@ -307,6 +323,12 @@ pub(crate) fn read_session(
             }
             continue;
         }
+        let key = entry_key(&entry);
+        if key.is_some_and(|k| seen.contains(&k)) {
+            session.has_activity = true;
+            session.copied += 1;
+            continue;
+        }
         let msg = get::<Object>(&entry, "message").unwrap_or_default();
         let event = match kind.as_str() {
             "model_usage" => Event::Auxiliary(tokens(&entry)),
@@ -324,7 +346,12 @@ pub(crate) fn read_session(
         session.undated += usize::from(time.is_none());
         if range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms))) {
             session.events.push((line, event));
+            fresh.extend(key);
         }
     }
-    Ok((header && inherited.is_none()).then_some(session))
+    if !header || inherited.is_some() {
+        return Ok(None);
+    }
+    seen.extend(fresh);
+    Ok(Some(session))
 }

@@ -141,6 +141,75 @@ fn repeated_reads_require_matching_successful_local_ranges_in_one_session() {
 }
 
 #[test]
+fn repeated_reads_ignore_the_intent_label_but_not_the_range() {
+    let labeled = |id, path, label| read(id, json!({"path":path,"i":label}));
+    let mut records = vec![
+        header(),
+        assistant(&[
+            labeled("1", "private:1-9", "Reading private"),
+            labeled("2", "private:1-9", "Checking private"),
+            labeled("3", "private:10-19", "Reading private"),
+        ]),
+    ];
+    records.extend(["1", "2", "3"].map(|id| result(id, "read", false)));
+    let (_dir, opts) = history(&[&records]);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(r.summary.repeated_reads, 1);
+    assert_eq!(
+        json!(r.findings)[0]["evidence"],
+        json!([{"call":2,"result":3},{"call":2,"result":4}])
+    );
+}
+
+#[test]
+fn copied_entries_count_once_across_files() {
+    let entry = |id: &str, mut record: Value| {
+        record["id"] = id.into();
+        record
+    };
+    let usage =
+        json!({"type":"model_usage","timestamp":"2026-01-01T12:00:00Z","usage":{"input":5}});
+    let shared = [
+        entry("a", assistant(&[bash("1")])),
+        entry("b", result("1", "bash", true)),
+        entry("c", usage),
+    ];
+    let file = |extra: &[Value]| [&[header()][..], &shared[..], extra].concat();
+    // Same short ID at another time, and another ID at the same time, are new work.
+    let mut later = entry("a", assistant(&[]));
+    later["timestamp"] = "2026-01-01T12:00:01Z".into();
+    let (_dir, mut opts) = history(&[
+        // A rejected file must not claim entries from the files after it.
+        &file(&[header()]),
+        &file(&[]),
+        &file(&[later, entry("d", assistant(&[]))]),
+        &file(&[]),
+    ]);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(r.diagnostics.rejected_files, 1);
+    assert_eq!(r.diagnostics.copied_entries_skipped, 6);
+    assert_eq!(r.scan.copied, 1);
+    assert_eq!(r.scan.outside_window, 0);
+    assert_eq!(r.summary.sessions, 2);
+    assert_eq!(r.summary.assistant_messages, 3);
+    assert_eq!(r.summary.auxiliary_calls, 1);
+    assert_eq!(r.summary.bash_errors, 1);
+    assert_eq!(r.usage.input.sum, Some(5));
+    assert_eq!(r.diagnostics.unmatched_calls, 0);
+    assert_eq!(r.diagnostics.unmatched_results, 0);
+    let text = format_report(&r);
+    assert!(text.contains("1 files with only copied activity"));
+    assert!(text.contains("6 copied entries skipped"));
+
+    // Copies outside the window are outside activity, not copied activity.
+    opts.last = Some("1h".into());
+    opts.now_ms = Some(1_800_000_000_000);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(r.scan.outside_window, 3);
+    assert_eq!(r.scan.copied, 0);
+}
+
+#[test]
 fn bash_errors_count_orphans_but_group_only_matched_failures() {
     let mut exit = result("2", "bash", false);
     exit["message"]["details"] = json!({"exitCode":2});

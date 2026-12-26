@@ -4,10 +4,13 @@ use tempfile::TempDir;
 
 fn fixture(paths: &[&str]) -> TempDir {
     let root = tempfile::tempdir().unwrap();
-    for name in paths {
+    let demo = fs::read_to_string("tests/fixtures/demo.jsonl").unwrap();
+    for (index, name) in paths.iter().enumerate() {
         let file = root.path().join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::copy("tests/fixtures/demo.jsonl", file).unwrap();
+        // Distinct entry IDs, otherwise later files count as copies of the first.
+        let entry = r#""type":"message","id":""#;
+        fs::write(file, demo.replace(entry, &format!("{entry}{index}-"))).unwrap();
     }
     root
 }

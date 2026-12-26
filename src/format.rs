@@ -128,6 +128,7 @@ pub fn format_report(report: &Report) -> String {
     let notes = [
         (scan.outside_window, "files without activity in window"),
         (scan.empty, "files without activity"),
+        (scan.copied, "files with only copied activity"),
         (scan.unreadable_directories, "unreadable directories"),
         (d.rejected_files, "invalid or unsupported files"),
         (d.unreadable_files, "unreadable files"),
@@ -146,6 +147,7 @@ pub fn format_report(report: &Report) -> String {
             "sessions with a parent (possible overlap)",
         ),
         (d.inherited_entries_skipped, "inherited entries skipped"),
+        (d.copied_entries_skipped, "copied entries skipped"),
         (d.unmatched_calls, "unmatched calls"),
         (d.unmatched_results, "unmatched results"),
         (d.unknown_outcomes, "unknown result outcomes"),

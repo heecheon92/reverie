@@ -2,6 +2,10 @@
 use indexmap::IndexMap;
 use serde::Serialize;
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -32,6 +36,9 @@ pub struct Scan {
     pub unreadable_directories: usize,
     pub outside_window: usize,
     pub empty: usize,
+    /// Files whose selected activity was all counted from earlier files. JSON omits zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub copied: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -98,6 +105,9 @@ pub struct Diagnostics {
     pub missing_timestamp: usize,
     pub parent_sessions: usize,
     pub inherited_entries_skipped: usize,
+    /// Entries already counted from an earlier file. JSON omits zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub copied_entries_skipped: usize,
     pub unmatched_calls: usize,
     pub unmatched_results: usize,
     pub unknown_outcomes: usize,
