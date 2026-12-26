@@ -1,0 +1,330 @@
+//! Adapt the on-disk journal without initializing OMP or following references.
+use chrono::DateTime;
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, BufReader, Read},
+    ops::RangeInclusive,
+    path::Path,
+};
+
+pub(crate) type Key = [u8; 32];
+type Tokens = [Option<u64>; 5];
+
+pub(crate) struct Call {
+    pub id: String,
+    pub name: String,
+    pub key: Option<Key>,
+}
+
+#[derive(PartialEq)]
+pub(crate) enum Outcome {
+    Success,
+    Error,
+    Timeout,
+    Unknown,
+}
+
+pub(crate) enum Event {
+    Assistant {
+        calls: Vec<Call>,
+        usage: Tokens,
+    },
+    Auxiliary(Tokens),
+    Result {
+        id: String,
+        name: String,
+        bytes: Option<u64>,
+        outcome: Outcome,
+    },
+    Other,
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    pub events: Vec<(usize, Event)>,
+    pub has_activity: bool,
+    pub parent: bool,
+    pub malformed: usize,
+    pub oversized: usize,
+    pub inherited: usize,
+    pub undated: usize,
+}
+
+// Borrow raw fields so large or deeply nested unrelated payloads need no value tree.
+type Object<'a> = HashMap<String, &'a RawValue>;
+
+fn get<'a, T: Deserialize<'a>>(obj: &Object<'a>, name: &str) -> Option<T> {
+    serde_json::from_str(obj.get(name)?.get()).ok()
+}
+
+fn id(obj: &Object, name: &str) -> Option<String> {
+    get::<String>(obj, name).filter(|s| !s.is_empty())
+}
+
+fn timestamp(entry: &Object, message: &Object) -> Option<i64> {
+    let value = entry
+        .get("timestamp")
+        .filter(|v| v.get() != "null")
+        .or_else(|| message.get("timestamp"))?
+        .get();
+    if let Ok(ms) = serde_json::from_str::<f64>(value) {
+        return (ms.abs() <= 8.64e15).then_some(ms as i64);
+    }
+    let mut s: String = serde_json::from_str(value).ok()?;
+    if !s.is_ascii() || s.as_bytes().get(10) != Some(&b'T') || s.ends_with('z') {
+        return None;
+    }
+    // OMP usually writes RFC 3339 with milliseconds. The original reader also
+    // accepts ISO minute precision and rejects leap seconds.
+    if matches!(s.as_bytes().get(16), Some(b'Z' | b'+' | b'-')) {
+        s.insert_str(16, ":00");
+    }
+    if s.get(17..19) == Some("60") {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(&s) {
+        return Some(dt.timestamp_millis());
+    }
+
+    // Preserve Date.parse normalization for end-of-day and short months.
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    s.replace_range(8..10, "01");
+    let midnight = s.get(11..13)? == "24";
+    if midnight {
+        s.replace_range(11..13, "00");
+    }
+    let dt = DateTime::parse_from_rfc3339(&s).ok()?;
+    if midnight && dt.time() != chrono::NaiveTime::MIN {
+        return None;
+    }
+    Some(dt.timestamp_millis() + i64::from(day - 1 + u32::from(midnight)) * 86_400_000)
+}
+
+fn tokens(record: &Object) -> Tokens {
+    let Some(usage) = get::<Object>(record, "usage") else {
+        return [None; 5];
+    };
+    ["input", "output", "cacheRead", "cacheWrite", "totalTokens"].map(|k| {
+        get::<f64>(&usage, k)
+            .filter(|n| n.fract() == 0.0 && (0.0..=crate::MAX_SAFE_INTEGER as f64).contains(n))
+            .map(|n| n as u64)
+    })
+}
+
+fn is_uri(path: &str) -> bool {
+    path.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+._-".contains(&b))
+    })
+}
+
+// Hash only the comparison fields. No command or path survives the record.
+fn comparison_key(name: &str, block: &Object) -> Option<Key> {
+    let args: Object = get(block, "arguments")?;
+    let bytes = match name {
+        "read" => {
+            if is_uri(&id(&args, "path")?) {
+                return None;
+            }
+            // Sorting keys preserves range distinctions regardless of JSON field order.
+            let mut fields = std::collections::BTreeMap::new();
+            for (key, raw) in args {
+                if raw.get().starts_with(['[', '{']) {
+                    return None;
+                }
+                let mut value: Value = serde_json::from_str(raw.get()).ok()?;
+                if let Some(n) = value.as_f64() {
+                    value = Value::from(if n == 0.0 { 0.0 } else { n });
+                }
+                fields.insert(key, value);
+            }
+            serde_json::to_vec(&fields).ok()?
+        }
+        "bash" => {
+            let command = id(&args, "command")?;
+            let cwd = if args.contains_key("cwd") {
+                Some(get::<String>(&args, "cwd")?)
+            } else {
+                None
+            };
+            serde_json::to_vec(&(command, cwd)).ok()?
+        }
+        _ => return None,
+    };
+    Some(Sha256::digest(bytes).into())
+}
+
+fn outcome(name: &str, msg: &Object) -> Outcome {
+    if name == "bash"
+        && let Some(details) = get::<Object>(msg, "details")
+    {
+        if get(&details, "timedOut") == Some(true) {
+            return Outcome::Timeout;
+        }
+        if get::<f64>(&details, "exitCode").is_some_and(|n| n.fract() == 0.0 && n != 0.0) {
+            return Outcome::Error;
+        }
+    }
+    match get(msg, "isError") {
+        Some(true) => Outcome::Error,
+        Some(false) => Outcome::Success,
+        None => Outcome::Unknown,
+    }
+}
+
+fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
+    match id(msg, "role")?.as_str() {
+        "assistant" => {
+            let mut calls = Vec::new();
+            if let Some(blocks) = get::<Vec<&RawValue>>(msg, "content") {
+                for raw in blocks {
+                    let Ok(block) = serde_json::from_str::<Object>(raw.get()) else {
+                        continue;
+                    };
+                    if id(&block, "type").as_deref() != Some("toolCall") {
+                        continue;
+                    }
+                    if let (Some(id), Some(name)) = (id(&block, "id"), id(&block, "name")) {
+                        let key = comparison_key(&name, &block);
+                        calls.push(Call { id, name, key });
+                    } else {
+                        *malformed += 1;
+                    }
+                }
+            } else {
+                *malformed += 1;
+            }
+            Some(Event::Assistant {
+                calls,
+                usage: tokens(msg),
+            })
+        }
+        "toolResult" => {
+            let name = id(msg, "toolName")?;
+            let mut bytes = None;
+            if let Some(blocks) = get::<Vec<&RawValue>>(msg, "content") {
+                for raw in blocks {
+                    let Ok(block) = serde_json::from_str::<Object>(raw.get()) else {
+                        continue;
+                    };
+                    if id(&block, "type").as_deref() == Some("text")
+                        && let Some(text) = get::<String>(&block, "text")
+                    {
+                        *bytes.get_or_insert(0) += text.len() as u64;
+                    }
+                }
+            }
+            Some(Event::Result {
+                id: id(msg, "toolCallId")?,
+                outcome: outcome(&name, msg),
+                bytes,
+                name,
+            })
+        }
+        _ => Some(Event::Other),
+    }
+}
+
+// Limit the allocation even if a damaged journal has no line breaks.
+const MAX_LINE: usize = 16 * 1024 * 1024;
+pub(crate) fn read_session(
+    path: &Path,
+    range: Option<&RangeInclusive<i64>>,
+) -> io::Result<Option<Session>> {
+    let mut reader = BufReader::new(crate::discover::open_journal(path)?);
+    let mut buf = Vec::new();
+    let mut session = Session::default();
+    let mut header = false;
+    let mut inherited = None;
+    for line in 1.. {
+        buf.clear();
+        if reader
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut buf)?
+            == 0
+        {
+            break;
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        }
+        if buf.len() > MAX_LINE {
+            if !header {
+                return Ok(None);
+            }
+            reader.skip_until(b'\n')?;
+            session.oversized += 1;
+            continue;
+        }
+        let text = std::str::from_utf8(&buf)
+            .ok()
+            .map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'));
+        if text == Some("") {
+            continue;
+        }
+        let parsed = text
+            .and_then(|s| serde_json::from_str::<Object>(s).ok())
+            .and_then(|entry| Some((id(&entry, "type")?, entry)));
+        let Some((kind, entry)) = parsed else {
+            if !header {
+                return Ok(None);
+            }
+            session.malformed += 1;
+            continue;
+        };
+        if !header {
+            if line == 1 && kind == "title" && get::<f64>(&entry, "v") == Some(1.0) {
+                continue;
+            }
+            if kind != "session"
+                || id(&entry, "id").is_none()
+                || (entry.contains_key("version")
+                    && !matches!(get::<f64>(&entry, "version"), Some(1.0 | 2.0 | 3.0)))
+            {
+                return Ok(None);
+            }
+            session.parent = id(&entry, "parentSession").is_some();
+            inherited = id(&entry, "inheritedThroughEntryId");
+            header = true;
+            continue;
+        }
+        if kind == "session" {
+            return Ok(None);
+        }
+        if inherited.is_some() {
+            session.inherited += 1;
+            if id(&entry, "id") == inherited {
+                inherited = None;
+            }
+            continue;
+        }
+        let msg = get::<Object>(&entry, "message").unwrap_or_default();
+        let event = match kind.as_str() {
+            "model_usage" => Event::Auxiliary(tokens(&entry)),
+            "message" => match message(&msg, &mut session.malformed) {
+                Some(e) => e,
+                None => {
+                    session.malformed += 1;
+                    continue;
+                }
+            },
+            _ => continue,
+        };
+        session.has_activity = true;
+        let time = timestamp(&entry, &msg);
+        session.undated += usize::from(time.is_none());
+        if range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms))) {
+            session.events.push((line, event));
+        }
+    }
+    Ok((header && inherited.is_none()).then_some(session))
+}

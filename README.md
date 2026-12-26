@@ -4,19 +4,21 @@ Local retrospectives for coding agents.
 
 Reverie looks back at coding sessions to find changes worth testing in the agent's instructions, context, tools and workflow. The long-term aim is to improve the harness while keeping the model interchangeable and the developer in control.
 
-**v0.1 · Observe** is a local CLI and TypeScript library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs and reported token usage. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
+**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs and reported token usage. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
 
 ## Try it with synthetic data
 
-From the repository root with Node.js 22+ and npm, run
+Build from the repository root with Rust 1.90+ and Cargo. No JavaScript or Python toolchain is required.
 
 ```sh
-npm ci
-npm run demo
-npm test
+cargo build --locked --release
+./target/release/reverie reflect --sessions tests/fixtures/demo.jsonl --large-output-bytes 100
+cargo test --locked
 ```
 
-Installation builds the CLI. The demo uses [eight invented records](test/fixtures/demo.jsonl) and a 100-byte threshold so you can inspect all three patterns. A piece of its report reads
+Cargo downloads dependencies on the first build. To prepare for disconnected development, run `cargo fetch --locked` while connected, then use `--offline` with the Cargo commands. The binary itself works offline. On Windows the executable is `target\release\reverie.exe`.
+
+The demo uses [eight invented records](tests/fixtures/demo.jsonl) and a 100-byte threshold so you can inspect all three patterns. A piece of its report reads
 
 ```text
 Recurring bash errors
@@ -28,16 +30,14 @@ Here the two tool calls on lines 3 and 6 both ran `npm test`. The results on lin
 
 ## Reflect on your machine
 
-Run this where your OMP history already lives. Start with a single file or project directory to limit the scope. Without `--sessions`, Reverie uses the OMP environment and typically reads under `~/.omp/agent/sessions`.
+Run the binary where your OMP history already lives. Use the executable built above or install it on your Cargo path with `cargo install --locked --path .`. Start with one file or project directory. Without `--sessions`, Reverie uses the OMP environment and typically reads under `~/.omp/agent/sessions`.
 
 ```sh
-node dist/cli.js reflect --sessions /path/to/session.jsonl
-node dist/cli.js reflect --last 7d
-node dist/cli.js reflect --sessions /path/to/project-directory --json
-node dist/cli.js reflect --help
+reverie reflect --sessions /path/to/session.jsonl
+reverie reflect --last 7d
+reverie reflect --sessions /path/to/project-directory --json
+reverie reflect --help
 ```
-
-The package exposes a `reverie` executable. To use the short command, you can optionally run `npm link` from this checkout if you want a global link. Then run `reverie reflect --last 7d`. Rebuild local source edits with `npm run build`.
 
 | Option | Effect |
 | --- | --- |
@@ -52,17 +52,24 @@ The package exposes a `reverie` executable. To use the short command, you can op
 
 ## Use the library
 
-After the build, run this as an ES module from the checkout.
+The same Cargo package exposes synchronous analysis and formatting. This example assumes the checkout as the working directory.
 
-```js
-import { reflect, formatReport } from "reverie";
+```rust
+use reverie::{ReflectOptions, format_report, reflect};
 
-const report = await reflect({
-  sessions: "test/fixtures/demo.jsonl",
-  largeOutputBytes: 100,
-});
-console.log(formatReport(report));
+fn main() -> Result<(), reverie::InputError> {
+    let options = ReflectOptions {
+        sessions: Some("tests/fixtures/demo.jsonl".into()),
+        large_output_bytes: 100,
+        ..Default::default()
+    };
+    let report = reflect(&options)?;
+    println!("{}", format_report(&report));
+    Ok(())
+}
 ```
+
+For callers in other languages, use the CLI with `--json`. The [migration record](docs/decisions.md#rust-first-core) explains the transition from the original TypeScript API.
 
 ## Project guide
 

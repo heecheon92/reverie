@@ -1,0 +1,37 @@
+Reverie · OMP retrospective
+All recorded dates
+
+Sessions analyzed 1 · Files scanned 1 · Exclusions matched 0
+Tool calls 7 · Results 7 · Matched pairs 6
+Repeated reads 1 · Successful read results 3
+Recorded bash errors 1 · Recurring commands 0 · Timeouts 1
+Large outputs 1 (≥ 7 bytes) · Results with text 3
+
+Reported tokens · Assistant messages 2 · Auxiliary calls 1
+  Input        20
+  Output       8 (partial, 2/3)
+  Cache read   1 (partial, 1/3)
+  Cache write  0 (partial, 1/3)
+  Total        unavailable
+
+Coverage
+  1 malformed records or blocks
+  1 undated events included
+  1 sessions with a parent (possible overlap)
+  1 inherited entries skipped
+  1 unmatched calls
+  1 unmatched results
+  1 unknown result outcomes
+
+Worth checking · evidence uses call→result or result line numbers
+
+Repeated reads
+  2 occurrences in S1 · 5→6, 5→8
+  Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range.
+
+Large outputs
+  7 bytes at S1:6
+  Check which lines informed the next step. Try a narrower query while keeping full diagnostics available.
+
+Source files (private)
+  S1 "edge.jsonl"

@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "window": {
+    "from": "2026-01-02T03:04:05.000Z",
+    "to": "2026-01-02T04:04:05.000Z"
+  },
+  "largeOutputBytes": 16384,
+  "scan": {
+    "files": 2,
+    "excluded": 0,
+    "unreadableDirectories": 0,
+    "outsideWindow": 1,
+    "empty": 0
+  },
+  "summary": {
+    "sessions": 1,
+    "assistantMessages": 2,
+    "auxiliaryCalls": 1,
+    "toolCalls": 7,
+    "toolResults": 6,
+    "matched": 6,
+    "successfulReads": 3,
+    "repeatedReads": 1,
+    "bashErrors": 1,
+    "bashTimeouts": 1,
+    "recurringBashGroups": 0,
+    "measuredOutputs": 3,
+    "largeOutputs": 0
+  },
+  "usage": {
+    "input": {
+      "sum": 20,
+      "reported": 3
+    },
+    "output": {
+      "sum": 8,
+      "reported": 2
+    },
+    "cacheRead": {
+      "sum": 1,
+      "reported": 1
+    },
+    "cacheWrite": {
+      "sum": 0,
+      "reported": 1
+    },
+    "totalTokens": {
+      "sum": null,
+      "reported": 0
+    }
+  },
+  "diagnostics": {
+    "rejectedFiles": 0,
+    "unreadableFiles": 0,
+    "malformed": 1,
+    "oversized": 0,
+    "missingTimestamp": 1,
+    "parentSessions": 1,
+    "inheritedEntriesSkipped": 1,
+    "unmatchedCalls": 1,
+    "unmatchedResults": 0,
+    "unknownOutcomes": 1
+  },
+  "findings": [
+    {
+      "kind": "repeatedRead",
+      "session": "S2",
+      "evidence": [
+        {
+          "call": 5,
+          "result": 6
+        },
+        {
+          "call": 5,
+          "result": 8
+        }
+      ]
+    }
+  ],
+  "suggestions": {
+    "repeatedRead": "Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range."
+  },
+  "sources": {
+    "S2": "edge.jsonl"
+  }
+}

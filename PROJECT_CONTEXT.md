@@ -26,7 +26,7 @@ The architecture should eventually accommodate other agent runtimes, custom agen
 
 **Initial product form:** Local-first CLI and reusable library
 
-**Development stage:** Greenfield / Experimental
+**Development stage:** v0.1 Observe, experimental
 
 ---
 
@@ -792,11 +792,15 @@ The CLI syntax is provisional and should evolve based on actual implementation e
 
 ---
 
-## 12. Technical Preferences
+## 12. Implementation policy
 
-The first prototype uses TypeScript and Node.js because OMP exposes TypeScript extensions. Evaluate other languages on deployment, measured resource use, maintenance costs and tooling. Python may suit research experiments, while Rust offers native distribution and direct control over resource use. See [current decisions](docs/decisions.md) for the selected implementation.
+Rust is the primary language for Reverie. Build the CLI and reusable library from one Cargo package. Core development, tests and analysis work without Node.js, Bun, Python or a running agent. Preserve standalone distribution. Use synchronous file processing while it meets the workload. Revisit concurrency and storage only with a specific need.
 
-Initial preferences include:
+Runtime-native extensions can be independent clients. For example, a TypeScript extension for OMP or Pi could use JSONL over a subprocess. Keep the extension thin and separately installable. Do not duplicate normalization or analysis. Experimental candidates can use the language most appropriate to their target. Research tooling and any future interfaces can choose their own runtimes without imposing them on the core.
+
+See [current decisions](docs/decisions.md#rust-first-core) for rationale and the original behavioral reference.
+
+Additional design preferences
 
 - CLI-first interface
 - Local-first execution

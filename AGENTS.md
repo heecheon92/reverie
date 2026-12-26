@@ -5,7 +5,7 @@ Preserve what the next person or agent needs to make a better decision.
 ## Start here
 
 1. Read [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) when joining the project. Sections 7, 10 and 14–17 explain the philosophy, evaluation, non-goals, safety and working relationship. Its examples, metric tables and future commands are illustrative.
-2. Read [current decisions](docs/decisions.md) and [the working interface](README.md). The active milestone is **v0.1 Observe**. Run `npm ci` if needed, then `npm run demo`. Use the existing checkout in an isolated cloud task. No extra worktree is needed for routine development.
+2. Read [current decisions](docs/decisions.md) and [the working interface](README.md). The active milestone is **v0.1 Observe**. Run `cargo run --locked -- reflect --sessions tests/fixtures/demo.jsonl --large-output-bytes 100`. Use the existing checkout in an isolated cloud task. No extra worktree is needed for routine development.
 3. For ingestion or metric changes, read [OMP evidence](docs/omp.md) and [report semantics](docs/observe.md). Before building overlapping research functionality, review [the upstream comparison](docs/research.md) and recheck current sources and licenses.
 
 ## Project boundaries
@@ -20,7 +20,8 @@ Preserve what the next person or agent needs to make a better decision.
 
 ## Working conventions for this implementation
 
-- Keep changes small and independently useful. Follow the existing TypeScript modules. Keep CLI presentation separate from measurement. Use Node built-ins when sufficient.
+- Keep changes small and independently useful. Use one Cargo package with a Rust library and native CLI. Keep CLI presentation separate from measurement. Prefer the standard library and synchronous execution. Require a demonstrated need before introducing multiple crates, Tokio, persistence or plug-ins.
+- Keep the core, development checks and tests independent of foreign runtimes. Optional native extensions (including TypeScript for OMP or Pi) must be thin, separately installable clients of a structured boundary such as JSON over a subprocess. Keep analytics in Rust. Research and candidate languages stay independent of engine language.
 - For a new finding, define what qualifies, what can be missed and what could explain it. Include source evidence and a falsifiable next check. Test at least one positive case and one plausible false positive.
-- Run `npm test` (strict build and Node tests) and `npm run demo`. Check both output formats after CLI changes. Verify that unavailable fields stay unavailable and that sensitive strings cannot appear in default output, including errors. Report checks actually run and any gaps.
+- Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` plus the fixture demo. Keep the lockfile tracked. Investigate any reference report differences before updating expected outputs. Check both output formats after CLI changes. Verify that unavailable fields stay unavailable and that sensitive strings cannot appear in default output, including errors. Report checks actually run and any gaps.
 - Preserve the intent of decisions in project documentation. Keep private chat transcripts, personal asides and agent conversation framing out of repository files. Record changed decisions, their rationale, evidence and status in [docs/decisions.md](docs/decisions.md). Update the README and metric contract when behavior changes. Explicit newer owner decisions supersede earlier proposals. Never silently promote a roadmap example or an agent's suggestion into a product requirement.

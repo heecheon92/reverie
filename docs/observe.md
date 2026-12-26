@@ -2,18 +2,18 @@
 
 ## What enters a report
 
-The CLI delegates to `reflect(options)` in [src/index.ts](../src/index.ts). It returns a promise for the same report that `--json` serializes. The analysis uses no network or storage outside the selected history. `formatReport(report)` renders the text view. The package is private and under development.
+The CLI calls `reflect(&options)` in [src/lib.rs](../src/lib.rs). It returns a synchronous `Result<Report, InputError>`. The [report types](../src/report.rs) serialize directly to schema 1 JSON. `format_report(&report)` renders the text view. Analysis runs offline without persisting data.
 
-1. [Discovery](../src/discover.ts) selects one root. Explicit `--sessions` wins. Otherwise the usual root is `~/.omp/agent/sessions`. Discovery considers `OMP_PROFILE` (then `PI_PROFILE`), `PI_CONFIG_DIR`, the default profile's `PI_CODING_AGENT_DIR` and existing Linux/macOS `XDG_DATA_HOME/omp` profile directories. It does not load OMP, source environment files or search other accounts. Specify the exact path for custom storage layouts.
+1. [Discovery](../src/discover.rs) selects one root. Explicit `--sessions` wins. Otherwise the usual root is `~/.omp/agent/sessions`. Discovery considers `OMP_PROFILE` (then `PI_PROFILE`), `PI_CONFIG_DIR`, the default profile's `PI_CODING_AGENT_DIR` and existing Linux/macOS `XDG_DATA_HOME/omp` profile directories. It does not load OMP, source environment files or search other accounts. Specify the exact path for custom storage layouts.
 2. For a directory, select regular `.jsonl` files directly inside it and one directory down, in relative path order. Skip a child directory named after the stem of a sibling journal and skip symlink entries. Choose a single file to inspect a child explicitly. Use trusted local directories. Symlink checks do not protect against a hostile process replacing parent paths during the scan.
 3. Apply `--exclude` before opening session files. Use exact, case-sensitive names relative to this root, with forward slashes. For example, `--exclude project-a --exclude project-b/one.jsonl` skips a directory and a file. Use the basename for a single file. No globs, trailing slashes or traversal. Every distinct exclusion must match a selectable entry. Each excluded directory counts once. A time filter still requires reading the selected files.
-4. [The OMP reader](../src/omp.ts) streams UTF-8 JSONL, optionally starting with a v1 title slot. It requires a session header with a nonempty ID, accepting absent or numeric 1–3 versions. A second header, unknown version or missing declared inheritance boundary rejects the file. Other malformed data and lines over 16 MiB are counted and skipped where possible. A truncated final entry can appear while OMP is writing. Retry against a stable file.
+4. [The OMP reader](../src/omp.rs) streams UTF-8 JSONL, optionally starting with a v1 title slot. It requires a session header with a nonempty ID, accepting absent or numeric 1–3 versions. A second header, unknown version or missing declared inheritance boundary rejects the file. Other malformed data and lines over 16 MiB are counted and skipped where possible. A truncated final entry can appear while OMP is writing. Retry against a stable file.
 5. Each journal with selected activity counts as a session. Read all recorded branches in file order, skipping the copied prefix through `inheritedThroughEntryId` when present. There is no active-leaf reconstruction, deduplication across files or subagent rollup. Forks, copied journals and imported records can overlap. A parent warning calls attention to that risk. No blob, artifact, custom database or linked location is opened.
 6. Activity means a message or auxiliary model usage record. `--last 7d` includes both endpoints of the preceding 168 hours using entry timestamps, falling back to message timestamps when absent. Supported values are timezone-qualified ISO dates with time or epoch milliseconds. Undated activity counts only without a window. Older calls and later results can fall on opposite sides of the window. Neither file mtime nor session creation time is a filter.
 
 ## How to interpret a finding
 
-[Analysis](../src/analyze.ts) pairs a result to a preceding outstanding assistant tool call in the same selection by ID and tool name. Multiple open calls with the same ID are ambiguous. Unmatched calls and results remain visible in coverage. Parallel calls can share a call line. Every reference is a one-based physical JSONL line including titles and blank lines.
+[Analysis](../src/analyze.rs) pairs a result to a preceding outstanding assistant tool call in the same selection by ID and tool name. Multiple open calls with the same ID are ambiguous. Unmatched calls and results remain visible in coverage. Parallel calls can share a call line. Every reference is a one-based physical JSONL line including titles and blank lines.
 
 | Finding | Evidence and unit | Possible explanation to check |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ The summary counts successful read results and recorded bash errors even if the 
 
 ## Interface and privacy
 
-The `ReflectOptions` fields are `sessions`, `exclude` (array), `last`, `largeOutputBytes`, `showSources`, and an optional `now` Date for reproducible windows. All are optional. See [the CLI](../README.md) for defaults. Supply an explicit directory in scripts to avoid accidental selection. The library rejects invalid inputs with `InputError`. Inspect coverage on every successful return.
+The Rust `ReflectOptions` fields are `sessions` (optional path), `exclude` (vector of names), `last` (optional duration string), `large_output_bytes`, `show_sources` and an optional `now_ms` end time in epoch milliseconds for reproducible windows. Use `Default::default()` for omitted fields. JSON keeps camelCase keys. See [the CLI](../README.md) for defaults. Supply an explicit directory in scripts to avoid accidental selection. The library rejects invalid inputs with `InputError`. Inspect coverage on every successful return.
 
 Report schema 1 is provisional. It includes `window` (UTC bounds or null), `largeOutputBytes`, `scan`, `summary`, `usage` per field as `{sum, reported}` (null sum if absent), `diagnostics`, `findings` and `suggestions` keyed by finding kind. A group contains `session` and `evidence` with call and result line numbers. Large outputs carry `session`, `result` and `bytes`. Text shows the top three per kind and up to four pairs each. JSON keeps all evidence.
 
@@ -35,11 +35,19 @@ Aliases such as `S2` refer to positions in the selected file list before parsing
 
 CLI exit codes are 0 for a completed scan (including empty selections and partial coverage), 1 for analysis failure or when all discovered inputs are unreadable or rejected, and 2 for invalid options or source selection. A partial scan reports omissions. An all-rejected scan still prints its report.
 
+## Migration evidence
+
+The [original TypeScript implementation](https://github.com/heecheon92/reverie/tree/111c2276de1b4545aab9ab7500ca3533a890c2b4) is a historical reference only. Its 20 tests passed before migration. The Rust suite uses invented data, including the unchanged original demo. It compares complete output bytes with [saved TypeScript reports](../tests/baseline) for the demo, a damaged fork and an exact one-hour window. The CLI cases include both text and JSON. The window uses a fixed clock through the library. See [the exact inputs and options](../tests/baseline.rs). Do not regenerate expected files from the implementation under test.
+
+Initial differential checks found differences in numeric threshold spellings, minute-precision timestamps, uppercase UTC suffix handling, leap seconds and date normalization. The port preserves the reference behavior in the tested cases, including the original parser's normalization of midnight and short months. Separate tests cover UTF-16 source ordering, ambiguous IDs, nested arguments, byte limits and private errors. Additional comparisons on 50 generated journals with 5,000 calls produced identical text and JSON.
+
+### Upstream comparison
+
+The two public OMP fixtures were kept outside the checkout. Compare `reflect --sessions PATH` in both output modes for each file individually and for a directory containing just the two files. Use no date filter, the default threshold and hidden filenames. All six outputs matched the original CLI byte for byte on Linux. Each of the two [upstream test histories](omp.md#independent-reference-counts) matched the independent counts. In combination, 821 of 845 calls had matched results. We observed 15 repeated reads, 27 recorded bash errors and 12 outputs at or above 16 KiB. Only 484 of 937 assistant messages supplied `totalTokens`. This is a compatibility check. No estimate of avoidable cost follows from it.
+
 ## Local trial
 
-The 20 initial tests passed on Linux with Node.js 22.22.0 and 24.22.3. They use invented fixtures and never download or search for personal sessions. In a separate local run, each of the two [upstream test histories](omp.md#independent-reference-counts) matched the independent counts. In combination, 821 of 845 calls had matched results. We observed 15 repeated reads, 27 recorded bash errors and 12 outputs at or above 16 KiB. Only 484 of 937 assistant messages supplied `totalTokens`. This is a compatibility check. No estimate of avoidable cost follows from it.
-
-For the first personal trial on a machine that already has OMP history, select a representative project with permission. Run `node dist/cli.js reflect --sessions /path/to/project-directory --last 7d --show-sources` in the checkout. Keep the output local.
+For the first personal trial on a machine that already has OMP history, select a representative project with permission. Run `cargo run --release --locked -- reflect --sessions /path/to/project-directory --last 7d --show-sources` in the checkout. Keep the output local.
 
 - Verify session selection against the intended profile. Explain skipped files and incomplete coverage. Record only nonsensitive aggregate counts and the OMP version.
 - Inspect a few referenced lines privately. Check ranges, intervening edits, branch changes, expected failures and output truncation. Record useful leads, false positives and missed cases separately. Reproduce format problems with invented data.

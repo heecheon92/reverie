@@ -1,7 +1,4 @@
-node_modules/
-dist/
-coverage/
-*.tsbuildinfo
+/target/
 .env
 .env.*
 *.log
@@ -10,4 +7,5 @@ coverage/
 # Keep local observations and ad hoc session exports private.
 .reverie/
 *.jsonl
-!test/fixtures/demo.jsonl
+!tests/fixtures/demo.jsonl
+!tests/fixtures/edge.jsonl

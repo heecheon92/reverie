@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "window": null,
+  "largeOutputBytes": 7,
+  "scan": {
+    "files": 1,
+    "excluded": 0,
+    "unreadableDirectories": 0,
+    "outsideWindow": 0,
+    "empty": 0
+  },
+  "summary": {
+    "sessions": 1,
+    "assistantMessages": 2,
+    "auxiliaryCalls": 1,
+    "toolCalls": 7,
+    "toolResults": 7,
+    "matched": 6,
+    "successfulReads": 3,
+    "repeatedReads": 1,
+    "bashErrors": 1,
+    "bashTimeouts": 1,
+    "recurringBashGroups": 0,
+    "measuredOutputs": 3,
+    "largeOutputs": 1
+  },
+  "usage": {
+    "input": {
+      "sum": 20,
+      "reported": 3
+    },
+    "output": {
+      "sum": 8,
+      "reported": 2
+    },
+    "cacheRead": {
+      "sum": 1,
+      "reported": 1
+    },
+    "cacheWrite": {
+      "sum": 0,
+      "reported": 1
+    },
+    "totalTokens": {
+      "sum": null,
+      "reported": 0
+    }
+  },
+  "diagnostics": {
+    "rejectedFiles": 0,
+    "unreadableFiles": 0,
+    "malformed": 1,
+    "oversized": 0,
+    "missingTimestamp": 1,
+    "parentSessions": 1,
+    "inheritedEntriesSkipped": 1,
+    "unmatchedCalls": 1,
+    "unmatchedResults": 1,
+    "unknownOutcomes": 1
+  },
+  "findings": [
+    {
+      "kind": "largeOutput",
+      "session": "S1",
+      "result": 6,
+      "bytes": 7
+    },
+    {
+      "kind": "repeatedRead",
+      "session": "S1",
+      "evidence": [
+        {
+          "call": 5,
+          "result": 6
+        },
+        {
+          "call": 5,
+          "result": 8
+        }
+      ]
+    }
+  ],
+  "suggestions": {
+    "largeOutput": "Check which lines informed the next step. Try a narrower query while keeping full diagnostics available.",
+    "repeatedRead": "Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range."
+  },
+  "sources": {
+    "S1": "edge.jsonl"
+  }
+}

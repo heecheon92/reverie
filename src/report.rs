@@ -1,0 +1,153 @@
+//! Schema 1. Field and insertion order also preserve the reference CLI's pretty JSON.
+use indexmap::IndexMap;
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub schema_version: u8,
+    pub window: Option<Window>,
+    pub large_output_bytes: u64,
+    pub scan: Scan,
+    pub summary: Summary,
+    pub usage: Usage,
+    pub diagnostics: Diagnostics,
+    pub findings: Vec<Finding>,
+    pub suggestions: IndexMap<&'static str, &'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<IndexMap<String, String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Window {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scan {
+    pub files: usize,
+    pub excluded: usize,
+    pub unreadable_directories: usize,
+    pub outside_window: usize,
+    pub empty: usize,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub sessions: usize,
+    pub assistant_messages: usize,
+    pub auxiliary_calls: usize,
+    pub tool_calls: usize,
+    pub tool_results: usize,
+    pub matched: usize,
+    pub successful_reads: usize,
+    pub repeated_reads: usize,
+    pub bash_errors: usize,
+    pub bash_timeouts: usize,
+    pub recurring_bash_groups: usize,
+    pub measured_outputs: usize,
+    pub large_outputs: usize,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct TokenMeasure {
+    /// None when no record reported this counter. A reported zero is meaningful.
+    pub sum: Option<u128>,
+    pub reported: usize,
+}
+
+impl TokenMeasure {
+    fn add(&mut self, n: Option<u64>) {
+        if let Some(n) = n {
+            *self.sum.get_or_insert(0) += u128::from(n);
+            self.reported += 1;
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub input: TokenMeasure,
+    pub output: TokenMeasure,
+    pub cache_read: TokenMeasure,
+    pub cache_write: TokenMeasure,
+    pub total_tokens: TokenMeasure,
+}
+
+impl Usage {
+    pub(crate) fn record(&mut self, [input, output, read, write, total]: [Option<u64>; 5]) {
+        self.input.add(input);
+        self.output.add(output);
+        self.cache_read.add(read);
+        self.cache_write.add(write);
+        self.total_tokens.add(total);
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    pub rejected_files: usize,
+    pub unreadable_files: usize,
+    pub malformed: usize,
+    pub oversized: usize,
+    pub missing_timestamp: usize,
+    pub parent_sessions: usize,
+    pub inherited_entries_skipped: usize,
+    pub unmatched_calls: usize,
+    pub unmatched_results: usize,
+    pub unknown_outcomes: usize,
+}
+
+/// Physical one-based line numbers within the same journal.
+#[derive(Debug, Serialize)]
+pub struct Pair {
+    pub call: usize,
+    pub result: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Finding {
+    RepeatedRead {
+        session: String,
+        evidence: Vec<Pair>,
+    },
+    RecurringBashError {
+        session: String,
+        evidence: Vec<Pair>,
+    },
+    LargeOutput {
+        session: String,
+        result: usize,
+        bytes: u64,
+    },
+}
+
+impl Finding {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RepeatedRead { .. } => "repeatedRead",
+            Self::RecurringBashError { .. } => "recurringBashError",
+            Self::LargeOutput { .. } => "largeOutput",
+        }
+    }
+
+    pub fn suggestion(&self) -> &'static str {
+        match self {
+            Self::RepeatedRead { .. } => {
+                "Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range."
+            }
+            Self::RecurringBashError { .. } => {
+                "Compare the first error with later attempts. If the cause persisted, try a prerequisite check before retrying."
+            }
+            Self::LargeOutput { .. } => {
+                "Check which lines informed the next step. Try a narrower query while keeping full diagnostics available."
+            }
+        }
+    }
+}

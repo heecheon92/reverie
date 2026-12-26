@@ -1,0 +1,171 @@
+//! Read-only, local Oh My Pi retrospectives.
+//!
+//! ```
+//! use reverie::{ReflectOptions, reflect, format_report};
+//! let options = ReflectOptions {
+//!     sessions: Some("tests/fixtures/demo.jsonl".into()),
+//!     ..Default::default()
+//! };
+//! let report = reflect(&options)?;
+//! assert_eq!(report.summary.repeated_reads, 1);
+//! println!("{}", format_report(&report));
+//! # Ok::<(), reverie::InputError>(())
+//! ```
+mod analyze;
+mod discover;
+mod format;
+mod omp;
+mod report;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::{fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
+
+pub use format::format_report;
+pub use report::*;
+
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+#[derive(Debug)]
+pub struct ReflectOptions {
+    /// A local file or directory. None selects the active OMP data root.
+    pub sessions: Option<PathBuf>,
+    pub exclude: Vec<String>,
+    /// A rolling event window, e.g. "7d" or "24h". None includes all dates.
+    pub last: Option<String>,
+    /// Fixed end of the window in epoch milliseconds for reproducible reports.
+    pub now_ms: Option<i64>,
+    pub large_output_bytes: u64,
+    /// Opt in to private, relative source filenames.
+    pub show_sources: bool,
+}
+
+impl Default for ReflectOptions {
+    fn default() -> Self {
+        Self {
+            sessions: None,
+            exclude: Vec::new(),
+            last: None,
+            now_ms: None,
+            large_output_bytes: 16_384,
+            show_sources: false,
+        }
+    }
+}
+
+/// Only static messages are surfaced to callers. Never include private input.
+#[derive(Debug, Clone, Copy)]
+pub struct InputError(pub(crate) &'static str);
+
+impl fmt::Display for InputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for InputError {}
+
+fn window(last: &str, now_ms: Option<i64>) -> Result<RangeInclusive<i64>, InputError> {
+    const BAD: InputError = InputError("Use a positive duration such as --last 7d or --last 24h.");
+    let (digits, unit) = if let Some(days) = last.strip_suffix('d') {
+        (days, 86_400_000)
+    } else if let Some(hours) = last.strip_suffix('h') {
+        (hours, 3_600_000)
+    } else {
+        return Err(BAD);
+    };
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BAD);
+    }
+    let delta = digits
+        .parse::<i64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .ok_or(BAD)?;
+    let end = now_ms.unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()).timestamp_millis());
+    let start = end.checked_sub(delta).ok_or(BAD)?;
+    Ok(start..=end)
+}
+
+fn iso(ms: i64) -> Result<String, InputError> {
+    DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .ok_or(InputError(
+            "Use a positive duration such as --last 7d or --last 24h.",
+        ))
+}
+
+/// Scan a selection synchronously. Inspect scan and diagnostics for incomplete coverage.
+/// No model calls, writes, agent activation or persistent index.
+pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
+    let range = options
+        .last
+        .as_deref()
+        .map(|last| window(last, options.now_ms))
+        .transpose()?;
+    let window = match &range {
+        Some(r) => Some(Window {
+            from: iso(*r.start())?,
+            to: iso(*r.end())?,
+        }),
+        None => None,
+    };
+    if !(1..=MAX_SAFE_INTEGER).contains(&options.large_output_bytes) {
+        return Err(InputError(
+            "--large-output-bytes requires a positive integer.",
+        ));
+    }
+    let found = discover::discover(options.sessions.as_deref(), &options.exclude)?;
+    let mut report = Report {
+        schema_version: 1,
+        window,
+        large_output_bytes: options.large_output_bytes,
+        scan: Scan {
+            files: found.files.len(),
+            excluded: found.excluded,
+            unreadable_directories: found.unreadable_directories,
+            ..Scan::default()
+        },
+        summary: Summary::default(),
+        usage: Usage::default(),
+        diagnostics: Diagnostics::default(),
+        findings: Vec::new(),
+        suggestions: Default::default(),
+        sources: options.show_sources.then(Default::default),
+    };
+    for (index, source) in found.files.into_iter().enumerate() {
+        let d = &mut report.diagnostics;
+        let session = match omp::read_session(&source.path, range.as_ref()) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                d.rejected_files += 1;
+                continue;
+            }
+            Err(_) => {
+                d.unreadable_files += 1;
+                continue;
+            }
+        };
+        d.malformed += session.malformed;
+        d.oversized += session.oversized;
+        d.inherited_entries_skipped += session.inherited;
+        d.missing_timestamp += session.undated;
+        if !session.has_activity {
+            report.scan.empty += 1;
+            continue;
+        }
+        if session.events.is_empty() {
+            report.scan.outside_window += 1;
+            continue;
+        }
+        d.parent_sessions += usize::from(session.parent);
+        let alias = format!("S{}", index + 1);
+        if let Some(sources) = &mut report.sources {
+            sources.insert(alias.clone(), source.relative);
+        }
+        analyze::analyze(session.events, &alias, &mut report);
+    }
+    for f in &report.findings {
+        report.suggestions.insert(f.kind(), f.suggestion());
+    }
+    Ok(report)
+}

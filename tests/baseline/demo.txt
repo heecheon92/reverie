@@ -1,0 +1,31 @@
+Reverie · OMP retrospective
+All recorded dates
+
+Sessions analyzed 1 · Files scanned 1 · Exclusions matched 0
+Tool calls 4 · Results 4 · Matched pairs 4
+Repeated reads 1 · Successful read results 2
+Recorded bash errors 2 · Recurring commands 1 · Timeouts 0
+Large outputs 1 (≥ 100 bytes) · Results with text 4
+
+Reported tokens · Assistant messages 2 · Auxiliary calls 0
+  Input        290
+  Output       54
+  Cache read   0 (partial, 1/2)
+  Cache write  0 (partial, 1/2)
+  Total        200 (partial, 1/2)
+
+Worth checking · evidence uses call→result or result line numbers
+
+Repeated reads
+  2 occurrences in S1 · 3→5, 6→7
+  Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range.
+
+Recurring bash errors
+  2 occurrences in S1 · 3→4, 6→8
+  Compare the first error with later attempts. If the cause persisted, try a prerequisite check before retrying.
+
+Large outputs
+  123 bytes at S1:4
+  Check which lines informed the next step. Try a narrower query while keeping full diagnostics available.
+
+Use --show-sources locally to map S numbers to filenames.
