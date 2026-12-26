@@ -52,6 +52,10 @@ pub struct Summary {
     pub matched: usize,
     pub successful_reads: usize,
     pub repeated_reads: usize,
+    /// Repeats that returned the same content as the previous matching read.
+    pub repeated_reads_same_content: usize,
+    /// Repeats that returned different content. The rest could not be compared.
+    pub repeated_reads_changed: usize,
     pub bash_errors: usize,
     pub bash_timeouts: usize,
     pub recurring_bash_groups: usize,
@@ -115,9 +119,14 @@ pub struct Diagnostics {
 
 /// Physical one-based line numbers within the same journal.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Pair {
     pub call: usize,
     pub result: usize,
+    /// For a repeated read, whether it returned what the previous one did.
+    /// None for the first read, other findings and content that cannot be compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_content: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -150,7 +159,7 @@ impl Finding {
     pub fn suggestion(&self) -> &'static str {
         match self {
             Self::RepeatedRead { .. } => {
-                "Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range."
+                "Start with repeats that returned the same content. If neither compaction nor a deliberate recheck explains them, try reusing the earlier result."
             }
             Self::RecurringBashError { .. } => {
                 "Compare the first error with later attempts. If the cause persisted, try a prerequisite check before retrying."

@@ -1,4 +1,4 @@
-use crate::{Finding, Report};
+use crate::{Finding, Pair, Report};
 use std::cmp::Reverse;
 use std::fmt::{Display, Write};
 
@@ -11,12 +11,36 @@ fn number(n: impl Display) -> String {
     text
 }
 
-fn score(f: &Finding) -> u64 {
+fn count(evidence: &[Pair], same: bool) -> usize {
+    evidence
+        .iter()
+        .filter(|p| p.same_content == Some(same))
+        .count()
+}
+
+// Rank repeats that returned the same content above longer groups that changed.
+fn score(f: &Finding) -> (u64, usize) {
     match f {
-        Finding::LargeOutput { bytes, .. } => *bytes,
-        Finding::RecurringBashError { evidence, .. } | Finding::RepeatedRead { evidence, .. } => {
-            evidence.len() as u64
-        }
+        Finding::LargeOutput { bytes, .. } => (*bytes, 0),
+        Finding::RecurringBashError { evidence, .. } => (0, evidence.len()),
+        Finding::RepeatedRead { evidence, .. } => (count(evidence, true) as u64, evidence.len()),
+    }
+}
+
+fn content_split(repeats: usize, same: usize, changed: usize) -> String {
+    let parts: Vec<_> = [
+        (same, "same content"),
+        (changed, "changed"),
+        (repeats - same - changed, "not comparable"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, label)| format!("{} {label}", number(n)))
+    .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(", "))
     }
 }
 
@@ -35,8 +59,17 @@ fn evidence(f: &Finding) -> String {
                 .map(|p| format!("{}→{}", p.call, p.result))
                 .collect::<Vec<_>>();
             let more = if evidence.len() > 4 { ", …" } else { "" };
+            let split = if matches!(f, Finding::RepeatedRead { .. }) {
+                content_split(
+                    evidence.len() - 1,
+                    count(evidence, true),
+                    count(evidence, false),
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "{} occurrences in {session} · {}{more}",
+                "{} occurrences in {session}{split} · {}{more}",
                 number(evidence.len()),
                 pairs.join(", ")
             )
@@ -90,8 +123,14 @@ pub fn format_report(report: &Report) -> String {
                 number(s.matched)
             ),
             format!(
-                "Repeated reads {} · Successful read results {}",
-                s.repeated_reads, s.successful_reads
+                "Repeated reads {}{} · Successful read results {}",
+                s.repeated_reads,
+                content_split(
+                    s.repeated_reads,
+                    s.repeated_reads_same_content,
+                    s.repeated_reads_changed
+                ),
+                s.successful_reads
             ),
             format!(
                 "Recorded bash errors {} · Recurring commands {} · Timeouts {}",

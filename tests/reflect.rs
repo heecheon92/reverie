@@ -157,8 +157,86 @@ fn repeated_reads_ignore_the_intent_label_but_not_the_range() {
     assert_eq!(r.summary.repeated_reads, 1);
     assert_eq!(
         json!(r.findings)[0]["evidence"],
-        json!([{"call":2,"result":3},{"call":2,"result":4}])
+        json!([{"call":2,"result":3},{"call":2,"result":4,"sameContent":true}])
     );
+}
+
+#[test]
+fn repeated_reads_compare_content_with_the_previous_read() {
+    let returned = |id: &str, content: Value| {
+        let mut record = result(id, "read", false);
+        record["message"]["content"] = content;
+        record
+    };
+    let text = |s: &str| json!([{"type":"text","text":s}]);
+    // Same caption, but the externalized image differs.
+    let image = |hash: &str| {
+        json!([{"type":"text","text":"private"},
+            {"type":"image","mimeType":"image/png","data":format!("blob:sha256:{hash}")}])
+    };
+    let mut pruned = returned("a5", text("a"));
+    pruned["message"]["prunedAt"] = 1.into();
+    let reads = |path: &str, ids: &[&str]| {
+        let calls: Vec<_> = ids
+            .iter()
+            .map(|id| read(id, json!({"path":path})))
+            .collect();
+        assistant(&calls)
+    };
+    let (_dir, opts) = history(&[&[
+        header(),
+        reads("private-a", &["a1", "a2", "a3", "a4", "a5", "a6"]),
+        reads("private-b", &["b1", "b2", "b3"]),
+        returned("a1", text("a")),
+        returned("a2", text("b")),
+        // Back to the first content: still a change since the previous read.
+        returned("a3", text("a")),
+        returned("a4", text("a")),
+        pruned,
+        returned("a6", text("a")),
+        returned("b1", image("1")),
+        returned("b2", image("2")),
+        returned("b3", image("2")),
+    ]]);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(r.summary.repeated_reads, 7);
+    assert_eq!(r.summary.repeated_reads_same_content, 2);
+    assert_eq!(r.summary.repeated_reads_changed, 3);
+    let same = |finding: usize| -> Vec<Value> {
+        let findings = json!(r.findings);
+        let evidence = findings[finding]["evidence"].as_array().unwrap();
+        evidence.iter().map(|p| p["sameContent"].clone()).collect()
+    };
+    assert_eq!(
+        json!(same(0)),
+        json!([null, false, false, true, null, null])
+    );
+    assert_eq!(json!(same(1)), json!([null, false, true]));
+    let report = format_report(&r);
+    assert!(report.contains("Repeated reads 7 (2 same content, 3 changed, 2 not comparable)"));
+    assert!(!report.contains("private") && !report.contains("blob"));
+}
+
+#[test]
+fn repeated_reads_with_the_same_content_rank_first() {
+    let mut records = vec![header()];
+    for (path, contents) in [
+        ("private-changed", vec!["1", "2", "3"]),
+        ("private-same", vec!["1", "1"]),
+    ] {
+        for (index, content) in contents.into_iter().enumerate() {
+            let id = format!("{path}-{index}");
+            records.push(assistant(&[read(&id, json!({"path":path}))]));
+            let mut output = result(&id, "read", false);
+            output["message"]["content"] = json!([{"type":"text","text":content}]);
+            records.push(output);
+        }
+    }
+    let (_dir, opts) = history(&[&records]);
+    let report = format_report(&reflect(&opts).unwrap());
+    let same = report.find("2 occurrences in S1 (1 same content)").unwrap();
+    let changed = report.find("3 occurrences in S1 (2 changed)").unwrap();
+    assert!(same < changed);
 }
 
 #[test]

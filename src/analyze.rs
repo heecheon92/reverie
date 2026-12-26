@@ -10,7 +10,8 @@ pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut R
     let s = &mut report.summary;
     let d = &mut report.diagnostics;
     let mut pending: HashMap<String, Option<(usize, Call)>> = HashMap::new();
-    let mut reads: IndexMap<Key, Vec<Pair>> = IndexMap::new();
+    // Keep the latest content digest per group to compare with the next read.
+    let mut reads: IndexMap<Key, (Vec<Pair>, Option<Key>)> = IndexMap::new();
     let mut errors: IndexMap<Key, Vec<Pair>> = IndexMap::new();
     s.sessions += 1;
     for (line, event) in events {
@@ -38,6 +39,7 @@ pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut R
                 name,
                 bytes,
                 outcome,
+                content,
             } => {
                 s.tool_results += 1;
                 d.unknown_outcomes += usize::from(outcome == Outcome::Unknown);
@@ -67,13 +69,21 @@ pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut R
                     d.unmatched_results += 1;
                     continue;
                 };
-                let pair = Pair {
+                let mut pair = Pair {
                     call: *start,
                     result: line,
+                    same_content: None,
                 };
                 if let Some(key) = call.key {
                     if read {
-                        reads.entry(key).or_default().push(pair);
+                        let (evidence, previous) = reads.entry(key).or_default();
+                        // The first read has no previous content, so it stays None.
+                        pair.same_content = previous.zip(content).map(|(a, b)| a == b);
+                        *previous = content;
+                        s.repeated_reads_same_content +=
+                            usize::from(pair.same_content == Some(true));
+                        s.repeated_reads_changed += usize::from(pair.same_content == Some(false));
+                        evidence.push(pair);
                     } else if error {
                         errors.entry(key).or_default().push(pair);
                     }
@@ -84,7 +94,7 @@ pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut R
             }
         }
     }
-    for evidence in reads.into_values().filter(|v| v.len() >= 2) {
+    for evidence in reads.into_values().map(|(v, _)| v).filter(|v| v.len() >= 2) {
         s.repeated_reads += evidence.len() - 1;
         report.findings.push(Finding::RepeatedRead {
             session: session.into(),

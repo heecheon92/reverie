@@ -18,6 +18,8 @@
     "matched": 6,
     "successfulReads": 3,
     "repeatedReads": 1,
+    "repeatedReadsSameContent": 0,
+    "repeatedReadsChanged": 1,
     "bashErrors": 1,
     "bashTimeouts": 1,
     "recurringBashGroups": 0,
@@ -75,14 +77,15 @@
         },
         {
           "call": 5,
-          "result": 8
+          "result": 8,
+          "sameContent": false
         }
       ]
     }
   ],
   "suggestions": {
     "largeOutput": "Check which lines informed the next step. Try a narrower query while keeping full diagnostics available.",
-    "repeatedRead": "Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range."
+    "repeatedRead": "Start with repeats that returned the same content. If neither compaction nor a deliberate recheck explains them, try reusing the earlier result."
   },
   "sources": {
     "S1": "edge.jsonl"

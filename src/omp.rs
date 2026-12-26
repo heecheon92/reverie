@@ -38,6 +38,8 @@ pub(crate) enum Event {
         name: String,
         bytes: Option<u64>,
         outcome: Outcome,
+        /// Digest of what a read returned. None when it cannot be compared.
+        content: Option<Key>,
     },
     Other,
 }
@@ -174,6 +176,16 @@ fn comparison_key(name: &str, block: &Object) -> Option<Key> {
     Some(Sha256::digest(bytes).into())
 }
 
+// OMP names externalized images by content hash, so equal references mean equal
+// images. Pruned results hold a shared placeholder instead of what was returned.
+fn read_content(msg: &Object) -> Option<Key> {
+    if msg.contains_key("prunedAt") {
+        return None;
+    }
+    let content = get::<Value>(msg, "content").filter(Value::is_array)?;
+    Some(Sha256::digest(content.to_string()).into())
+}
+
 fn outcome(name: &str, msg: &Object) -> Outcome {
     if name == "bash"
         && let Some(details) = get::<Object>(msg, "details")
@@ -237,6 +249,7 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
             Some(Event::Result {
                 id: id(msg, "toolCallId")?,
                 outcome: outcome(&name, msg),
+                content: (name == "read").then(|| read_content(msg)).flatten(),
                 bytes,
                 name,
             })

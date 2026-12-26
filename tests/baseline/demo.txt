@@ -3,7 +3,7 @@ All recorded dates
 
 Sessions analyzed 1 · Files scanned 1 · Exclusions matched 0
 Tool calls 4 · Results 4 · Matched pairs 4
-Repeated reads 1 · Successful read results 2
+Repeated reads 1 (1 same content) · Successful read results 2
 Recorded bash errors 2 · Recurring commands 1 · Timeouts 0
 Large outputs 1 (≥ 100 bytes) · Results with text 4
 
@@ -17,8 +17,8 @@ Reported tokens · Assistant messages 2 · Auxiliary calls 0
 Worth checking · evidence uses call→result or result line numbers
 
 Repeated reads
-  2 occurrences in S1 · 3→5, 6→7
-  Check for edits or branch changes between reads. If the file was unchanged, try reusing the earlier range.
+  2 occurrences in S1 (1 same content) · 3→5, 6→7
+  Start with repeats that returned the same content. If neither compaction nor a deliberate recheck explains them, try reusing the earlier result.
 
 Recurring bash errors
   2 occurrences in S1 · 3→4, 6→8
