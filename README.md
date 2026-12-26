@@ -61,6 +61,8 @@ Both commands accept the first five options. The last three belong to `reflect`,
 
 **Compare like with like.** The report separates the main agent's requests from side requests such as titles, recaps and compaction. Models differ in price and context size, so use `--group-by week,model` when comparing costs across weeks. Costs are OMP's estimates from catalog prices, not your bill. [Request statistics](docs/observe.md#request-statistics) defines every number.
 
+**Watch the total when work moves to subagents.** Their requests have their own section and never enter the main numbers. A cheaper main session can hide a higher total, so check the total cost too. [Subagents](docs/observe.md#subagents) explains what is counted.
+
 **Keep reports private.** Reverie reads selected files in memory. It never executes their contents, changes agent settings, saves a copy or sends data out. Both formats omit commands, read targets, conversations, tool output, IDs and filenames by default. Counts, line references and time windows can still reveal activity. See [scope and interpretation](docs/observe.md) before comparing results.
 
 To save a report while working in this checkout, use the ignored `.reverie/` directory. Anywhere else, check that the destination is not tracked or synced.

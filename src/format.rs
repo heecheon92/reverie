@@ -1,6 +1,8 @@
 pub(crate) mod exposure;
 
-use crate::{CostMeasure, Finding, Group, Groups, Pair, Report, RequestStats, Requests};
+use crate::{
+    CostMeasure, Finding, Group, Groups, Pair, Report, RequestStats, Requests, SubagentScan,
+};
 use std::cmp::Reverse;
 use std::fmt::{Display, Write};
 
@@ -185,6 +187,38 @@ fn request_lines(r: &Requests) -> Vec<String> {
             ));
         }
     }
+    if let (Some(subagents), Some(total)) = (&r.subagents, &r.total_cost) {
+        let (own, side) = (&subagents.conversation, &subagents.side);
+        lines.extend([
+            String::new(),
+            format!(
+                "Subagents {} · Requests {} · Side {}",
+                number(subagents.sessions),
+                number(own.requests),
+                number(side.requests)
+            ),
+        ]);
+        if own.requests > 0 {
+            lines.push(format!("  Context       {}", context_line(own)));
+            if let (Some(over), Some(threshold)) = (over(own), r.context_threshold) {
+                lines.push(format!(
+                    "    Above {} tokens  {over} of measured",
+                    number(threshold)
+                ));
+            }
+            let spent = cost(&own.recorded_cost, own.requests);
+            lines.push(format!("  Cost          {spent}"));
+        }
+        if side.requests > 0 {
+            let spent = cost(&side.recorded_cost, side.requests);
+            lines.push(format!("  Side cost     {spent}"));
+        }
+        let all = r.main.requests + r.side.requests + own.requests + side.requests;
+        lines.push(format!(
+            "Total cost      {} · main, side and subagents",
+            cost(total, all)
+        ));
+    }
     lines
 }
 
@@ -215,6 +249,9 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
     ]];
     table[0].extend(threshold.map(|n| format!("Above {}", number(n))));
     table[0].extend(["Compactions", "Main cost", "Per main", "Side", "Side cost"].map(Into::into));
+    if groups.rows.iter().any(|row| row.subagents.is_some()) {
+        table[0].extend(["Subagent requests", "Subagent cost", "Total cost"].map(Into::into));
+    }
     for row in groups.rows.iter().take(SHOWN) {
         let mut cells = vec![group_label(row), number(row.main.requests)];
         match &row.main.context {
@@ -238,6 +275,14 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
                 .sum
                 .map_or_else(dash, |sum| dollars(sum, 2)),
         );
+        if let (Some(subagents), Some(total)) = (&row.subagents, &row.total_cost) {
+            let (own, side) = (&subagents.conversation, &subagents.side);
+            let spent = CostMeasure::default()
+                .merge(&own.recorded_cost)
+                .merge(&side.recorded_cost);
+            cells.push(number(own.requests + side.requests));
+            cells.extend([&spent, total].map(|c| c.sum.map_or_else(dash, |sum| dollars(sum, 2))));
+        }
         table.push(cells);
     }
     let mut lines = vec![
@@ -350,6 +395,9 @@ pub fn format_report(report: &Report) -> String {
             };
             lines.push(format!("  {label:<12} {value}"));
         }
+    }
+    let subagents = report.requests.subagents.as_ref();
+    if s.sessions > 0 || subagents.is_some_and(|a| a.sessions > 0) {
         lines.extend(request_lines(&report.requests));
         if let Some(groups) = &report.groups {
             lines.extend(group_lines(groups, report.requests.context_threshold));
@@ -382,6 +430,23 @@ pub fn format_report(report: &Report) -> String {
         (d.unmatched_results, "unmatched results"),
         (d.unknown_outcomes, "unknown result outcomes"),
     ];
+    let none = SubagentScan::default();
+    let a = report.subagent_scan.as_ref().unwrap_or(&none);
+    let notes = notes.into_iter().chain([
+        (a.advisor_files, "advisor transcripts not counted"),
+        (
+            a.compressed_files,
+            "compressed subagent files not read, so totals are too low",
+        ),
+        (a.rejected_files, "invalid or unsupported subagent files"),
+        (a.unreadable_files, "unreadable subagent files"),
+        (a.unreadable_directories, "unreadable subagent directories"),
+        (a.malformed, "malformed records or blocks in subagent files"),
+        (a.oversized, "subagent lines over 16 MiB skipped"),
+        (a.missing_timestamp, "undated subagent events"),
+        (a.copied_entries_skipped, "copied subagent entries skipped"),
+    ]);
+    let notes: Vec<_> = notes.collect();
     if notes.iter().any(|(n, _)| *n > 0) {
         lines.extend([String::new(), "Coverage".into()]);
         for (n, label) in notes {
@@ -431,7 +496,7 @@ pub fn format_report(report: &Report) -> String {
         ]);
     }
     if let Some(sources) = &report.sources
-        && s.sessions > 0
+        && !sources.is_empty()
     {
         lines.extend([String::new(), "Source files (private)".into()]);
         for (alias, path) in sources {

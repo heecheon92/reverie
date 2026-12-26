@@ -1,17 +1,27 @@
 //! Context and cost per recorded model request. docs/observe.md defines the terms.
 use crate::{
-    ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests, Window,
-    iso, session::Request,
+    ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests,
+    Subagents, Window, iso, session::Request,
 };
 use chrono::DateTime;
 use indexmap::IndexMap;
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashSet};
 
 /// Every selected record with the number of the session it belongs to.
 #[derive(Default)]
 pub(crate) struct Log {
     pub requests: Vec<(usize, Request)>,
     pub compactions: Vec<(usize, Option<i64>)>,
+    /// None when the selected sessions have no subagent files.
+    pub subagents: Option<Vec<SubagentRequest>>,
+}
+
+pub(crate) struct SubagentRequest {
+    /// The selected session at the top of the tree.
+    pub session: usize,
+    /// Tells subagents apart. Never shown.
+    pub agent: usize,
+    pub request: Request,
 }
 
 fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>) -> RequestStats {
@@ -42,6 +52,31 @@ fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>
     }
 }
 
+fn subagents(requests: &[&SubagentRequest], threshold: Option<u64>) -> Subagents {
+    let part = |side: bool| {
+        let own = requests.iter().map(|r| &r.request);
+        stats(own.filter(|r| r.purpose.is_some() == side), threshold)
+    };
+    Subagents {
+        sessions: requests
+            .iter()
+            .map(|r| r.agent)
+            .collect::<HashSet<_>>()
+            .len(),
+        conversation: part(false),
+        side: part(true),
+    }
+}
+
+fn total(main: &RequestStats, side: &RequestStats, subagents: &Subagents) -> CostMeasure {
+    [main, side, &subagents.conversation, &subagents.side]
+        .iter()
+        .fold(CostMeasure::default(), |sum, stats| {
+            sum.merge(&stats.recorded_cost)
+        })
+        .rounded()
+}
+
 impl Log {
     pub fn summarize(&self, threshold: Option<u64>) -> Requests {
         let all = || self.requests.iter().map(|(_, r)| r);
@@ -52,10 +87,18 @@ impl Log {
             }
         }
         purposes.sort_by(|a, x, b, y| y.len().cmp(&x.len()).then(a.cmp(b)));
+        let main = stats(all().filter(|r| r.purpose.is_none()), threshold);
+        let side = stats(all().filter(|r| r.purpose.is_some()), threshold);
+        let subagents = self
+            .subagents
+            .as_ref()
+            .map(|list| subagents(&list.iter().collect::<Vec<_>>(), threshold));
         Requests {
             context_threshold: threshold,
-            main: stats(all().filter(|r| r.purpose.is_none()), threshold),
-            side: stats(all().filter(|r| r.purpose.is_some()), threshold),
+            total_cost: subagents.as_ref().map(|s| total(&main, &side, s)),
+            subagents,
+            main,
+            side,
             side_by_purpose: purposes
                 .into_iter()
                 .map(|(purpose, list)| (purpose, stats(list.into_iter(), threshold)))
@@ -84,6 +127,7 @@ impl Log {
             main: Vec<&'a Request>,
             side: Vec<&'a Request>,
             compactions: usize,
+            subagents: Vec<&'a SubagentRequest>,
         }
         let has = |dimension| by.contains(&dimension);
         // None when a record has no usable place on the timeline.
@@ -119,6 +163,14 @@ impl Log {
                 members.side.push(request);
             }
         }
+        for entry in self.subagents.iter().flatten() {
+            let request = &entry.request;
+            let model = models.then(|| request.model.as_deref().unwrap_or("unknown"));
+            match key(entry.session, request.time, model) {
+                Some(key) => groups.entry(key).or_default().subagents.push(entry),
+                None => ungrouped += 1,
+            }
+        }
         // A compaction entry names no model, so it cannot be split by one.
         if !models {
             for (session, time) in &self.compactions {
@@ -133,6 +185,7 @@ impl Log {
                 Reverse(k.week),
                 Reverse(m.main.len()),
                 Reverse(m.side.len()),
+                Reverse(m.subagents.len()),
                 k.session,
                 k.model.map(str::to_owned),
             )
@@ -151,12 +204,20 @@ impl Log {
                     }
                     None => None,
                 };
+                let main = stats(members.main.into_iter(), threshold);
+                let side = stats(members.side.into_iter(), threshold);
+                let subagents = self
+                    .subagents
+                    .is_some()
+                    .then(|| subagents(&members.subagents, threshold));
                 Ok(Group {
                     week,
                     session: key.session.map(|n| format!("S{n}")),
                     model: key.model.map(str::to_owned),
-                    main: stats(members.main.into_iter(), threshold),
-                    side: stats(members.side.into_iter(), threshold),
+                    total_cost: subagents.as_ref().map(|s| total(&main, &side, s)),
+                    subagents,
+                    main,
+                    side,
                     compactions: (!models).then_some(members.compactions),
                 })
             })

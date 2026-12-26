@@ -23,6 +23,7 @@ mod session;
 use chrono::{DateTime, SecondsFormat, Utc};
 use exposure::Collector;
 use indexmap::IndexMap;
+use requests::SubagentRequest;
 use std::{collections::HashSet, fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
 
 pub use exposure::*;
@@ -162,6 +163,7 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
             unreadable_directories: found.unreadable_directories,
             ..Scan::default()
         },
+        subagent_scan: None,
         summary: Summary::default(),
         usage: Usage::default(),
         requests: Requests::default(),
@@ -174,7 +176,13 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     let mut seen = HashSet::new();
     let mut log = requests::Log::default();
     let models = by.contains(&GroupBy::Model);
+    let since = range.as_ref().map(|r| *r.start());
+    let mut subagents = omp::Subagents::default();
+    let mut started_by = Vec::new();
     for (index, source) in found.files.into_iter().enumerate() {
+        // A subagent can have activity in the window when its parent has none.
+        omp::subagents(&source.path, since, &mut subagents);
+        started_by.resize(subagents.files.len(), (index + 1, source.relative.clone()));
         let d = &mut report.diagnostics;
         let session = match omp::read_session(&source.path, range.as_ref(), models, &mut seen) {
             Ok(Some(s)) => s,
@@ -216,10 +224,52 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         }
         analyze::analyze(session.events, &alias, &mut report);
     }
+    // Read after every selected session, so history a subagent copied stays with
+    // the original and the main numbers never depend on subagents.
+    let mut scan = SubagentScan {
+        files: subagents.files.len() + subagents.unmodified,
+        unmodified: subagents.unmodified,
+        advisor_files: subagents.advisors,
+        compressed_files: subagents.compressed,
+        unreadable_directories: subagents.unreadable_directories,
+        ..Default::default()
+    };
+    if scan.files + scan.advisor_files + scan.compressed_files + scan.unreadable_directories > 0 {
+        let mut requests = Vec::new();
+        let files = subagents.files.iter().zip(started_by).enumerate();
+        for (agent, (path, (session, relative))) in files {
+            let read = match omp::read_session(path, range.as_ref(), models, &mut seen) {
+                Ok(Some(read)) => read,
+                Ok(None) => {
+                    scan.rejected_files += 1;
+                    continue;
+                }
+                Err(_) => {
+                    scan.unreadable_files += 1;
+                    continue;
+                }
+            };
+            scan.malformed += read.malformed;
+            scan.oversized += read.oversized;
+            scan.missing_timestamp += read.undated;
+            scan.copied_entries_skipped += read.copied;
+            if let Some(sources) = &mut report.sources
+                && !read.requests.is_empty()
+            {
+                sources.entry(format!("S{session}")).or_insert(relative);
+            }
+            requests.extend(read.requests.into_iter().map(|request| SubagentRequest {
+                session,
+                agent,
+                request,
+            }));
+        }
+        log.subagents = Some(requests);
+        report.subagent_scan = Some(scan);
+    }
     report.requests = log.summarize(options.context_threshold);
     if !by.is_empty() {
-        let start = range.as_ref().map(|r| *r.start());
-        report.groups = Some(log.group(by, options.context_threshold, start, end)?);
+        report.groups = Some(log.group(by, options.context_threshold, since, end)?);
     }
     for f in &report.findings {
         report.suggestions.insert(f.kind(), f.suggestion());

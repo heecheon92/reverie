@@ -50,6 +50,7 @@ A harness shapes how a model works through instructions, context, tools, memory,
 13. **Report bytes, not tokens.** Bytes per token varied strongly between model families in a local trial, so a conversion would add an error that depends on the model mix. Reverie also does not split reported tokens across elements.
 14. **Leave out requests the replay cannot follow, and count them.** When a compaction is bound to one provider and another reads the session, OMP falls back to older history. Following that would need replay state that depends on the model. Reconsider if these requests become a large share.
 15. **Measure the estimator now, with counts already in the journal.** The [built-in check](exposure.md#built-in-accuracy-check) needs no new collection. An OMP extension that observes real context stays a future, separate and opt-in decision, because new collection needs the owner's approval. [Future validation](exposure.md#future-validation) lists what it would compare.
+16. **Report subagents beside the main numbers, not inside them.** Requested by the project owner. In a local trial subagents made several times as many requests as the main sessions, so a rule that moves work to them could look like a saving. A combined total alone would hide which side changed, and mixing their requests into the main percentiles would break comparison with earlier reports. The cost is reading many more files. Skipping files not modified since the window began keeps short windows quick. Patterns inside subagent sessions are not analyzed yet, because no question has needed them.
 
 The estimate of how long content stays in context, once a candidate here, is now `reverie exposure`. The [exposure reference](exposure.md) defines when an element enters and leaves context. Validation against observed context remains a candidate.
 
@@ -66,7 +67,7 @@ The estimate of how long content stays in context, once a candidate here, is now
 
 Context rules differ between harnesses, so an adapter applies its own and hands over the result. The shared replay only sees content added, changed, removed, summarized or cleared.
 
-To add a harness, write a module with the same three functions as the OMP adapter: `discover`, `read_session` and `read_history`. Then let `src/lib.rs` choose between them. Expect to revise the shared model at that point, because it has been tested against one harness only. Settle these when a second adapter exists:
+To add a harness, write a module with the same functions as the OMP adapter: `discover`, `subagents`, `read_session` and `read_history`. Then let `src/lib.rs` choose between them. Expect to revise the shared model at that point, because it has been tested against one harness only. Settle these when a second adapter exists:
 
 - How a user selects a harness, and whether reports name it.
 - Report wording and field names that still come from OMP, such as `bashErrors` and the suggestions.

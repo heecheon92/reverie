@@ -36,7 +36,7 @@ The summary counts successful read results and recorded bash errors even if the 
 | `compaction` | An event, counted separately. The model call that wrote the summary may also appear as a side request |
 | User messages, tool results, `bashExecution`, `custom` and all other records | Not a request |
 
-A side request can run on a remote service or a small local model. It can also be a cache refresh that generates no answer. OMP decides what to record, so calls it does not log are missing here. Child agent sessions are not included.
+A side request can run on a remote service or a small local model. It can also be a cache refresh that generates no answer. OMP decides what to record, so calls it does not log are missing here. Requests by subagents are reported [separately](#subagents).
 
 **Context size** is `input` plus `cacheRead` plus `cacheWrite` for one request. Output is not part of it. A request is *measured* when all three counters are valid and their sum is above zero. Failed calls and local helpers often report only zeros, which says nothing about their context. They stay in the request count but never enter a percentile as zero.
 
@@ -57,6 +57,26 @@ A side request can run on a remote service or a small local model. It can also b
 - A model is the recorded provider and model, or `unknown`. The same model through two providers makes two rows, because prices can differ. Compaction entries name no model, so their count is unavailable in these rows.
 
 Text tables show percentiles for main requests and up to 20 rows. JSON has the same statistics for side requests and every row.
+
+### Subagents
+
+A subagent works in its own session file, so its requests never appear in the main numbers. Moving work to subagents can therefore make the main session look cheaper while the total rises. Compare the total cost as well as the main cost.
+
+Reverie looks in the directory named after each selected session, and in the same place for each subagent it finds. This follows OMP's own rules, so background copies of a conversation are included too. Selecting or excluding a session does the same for its subagents.
+
+| Field | Meaning |
+| --- | --- |
+| `requests.subagents.sessions` | Subagents with at least one selected request |
+| `requests.subagents.conversation` | Requests in the subagents' own conversations, with the statistics defined above |
+| `requests.subagents.side` | Side requests made for subagents |
+| `requests.totalCost` | Recorded cost of main, side and subagent requests together |
+
+- Groups have the same `subagents` and `totalCost` fields. A session row holds the subagents that session started, directly or through another subagent. Week and model come from the subagent's own request.
+- Forking a session copies its subagent files as well, and some subagents start with a copy of the main conversation. Each request counts once. Main sessions are read first, so a copied main request stays with the main session. For copied subagent files, the first one in path order counts.
+- Everything else in the report covers main sessions only: findings, tool calls, reported tokens and compactions. `reverie exposure` does not read subagents.
+- With `--last`, a file last modified more than a day before the window is counted as `unmodified` and not opened. OMP only appends to these files. A file whose modification time was set back by hand would be missed.
+- `subagentScan` lists files that could not be counted. OMP can compress or delete old sessions. Compressed subagent files are counted but not read, and deleted ones leave no sign, so totals for old weeks can be too low. Advisor transcripts are not subagents and are only counted as files.
+- These fields are absent when the selected sessions have no subagent files.
 
 ### Reading a change
 

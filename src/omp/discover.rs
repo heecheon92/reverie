@@ -199,6 +199,72 @@ pub(crate) fn discover(
     Ok(result)
 }
 
+/// Transcripts of the subagents a session started, at any depth.
+#[derive(Default)]
+pub(crate) struct Subagents {
+    pub files: Vec<PathBuf>,
+    /// Found but last modified before the time of interest, so not in `files`.
+    pub unmodified: usize,
+    pub advisors: usize,
+    pub compressed: usize,
+    pub unreadable_directories: usize,
+}
+
+/// Look beside `session` by the rules of OMP's `listSubSessionFiles`. OMP appends
+/// to a transcript, so one last modified before `since` holds nothing later.
+pub(crate) fn subagents(session: &Path, since: Option<i64>, found: &mut Subagents) {
+    // Allow for coarse file times and clock corrections.
+    const MARGIN_MS: i64 = 86_400_000;
+    let dir = session.with_extension("");
+    // The leaf check keeps a symlinked directory from leading elsewhere.
+    if !fs::symlink_metadata(&dir).is_ok_and(|info| info.is_dir()) {
+        return;
+    }
+    let Ok(listing) = fs::read_dir(&dir) else {
+        found.unreadable_directories += 1;
+        return;
+    };
+    let mut names: Vec<String> = listing
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != "changes.jsonl" && !name.contains(".bak"))
+        .collect();
+    names.sort_unstable();
+    for name in &names {
+        let advisor = name.starts_with("__advisor.");
+        if let Some(plain) = name.strip_suffix(".gz") {
+            // During cleanup both can exist, and the plain file is the live one.
+            if !plain.ends_with(".jsonl") || names.iter().any(|other| other == plain) {
+                continue;
+            }
+            if advisor {
+                found.advisors += 1;
+            } else {
+                found.compressed += 1;
+                subagents(&dir.join(plain), since, found);
+            }
+        } else if name.ends_with(".jsonl") {
+            if advisor {
+                found.advisors += 1;
+                continue;
+            }
+            let path = dir.join(name);
+            let modified = fs::symlink_metadata(&path)
+                .and_then(|info| info.modified())
+                .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis());
+            let old = since.zip(modified.ok());
+            if old.is_some_and(|(since, modified)| modified.saturating_add(MARGIN_MS) < since) {
+                found.unmodified += 1;
+            } else {
+                found.files.push(path.clone());
+            }
+            // After its parent, which owns any history it copied.
+            subagents(&path, since, found);
+        }
+    }
+}
+
 // Check the leaf again at open time. Avoid hanging on a file replaced by a FIFO.
 pub(crate) fn open_journal(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();

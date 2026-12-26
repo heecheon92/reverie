@@ -13,6 +13,9 @@ pub struct Report {
     pub window: Option<Window>,
     pub large_output_bytes: u64,
     pub scan: Scan,
+    /// None when the selected sessions have no subagent files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_scan: Option<SubagentScan>,
     pub summary: Summary,
     pub usage: Usage,
     pub requests: Requests,
@@ -42,6 +45,26 @@ pub struct Scan {
     /// Files whose selected activity was all counted from earlier files. JSON omits zero.
     #[serde(skip_serializing_if = "is_zero")]
     pub copied: usize,
+}
+
+/// Coverage of the transcripts that belong to subagents of the selected files.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentScan {
+    pub files: usize,
+    /// Not opened, because they were last modified before the window.
+    pub unmodified: usize,
+    /// Advisor transcripts, which are not subagents and are not counted.
+    pub advisor_files: usize,
+    /// Compressed transcripts, which are not read. Their requests are missing.
+    pub compressed_files: usize,
+    pub rejected_files: usize,
+    pub unreadable_files: usize,
+    pub unreadable_directories: usize,
+    pub malformed: usize,
+    pub oversized: usize,
+    pub missing_timestamp: usize,
+    pub copied_entries_skipped: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -114,6 +137,23 @@ pub struct Requests {
     pub side_by_purpose: IndexMap<&'static str, RequestStats>,
     /// Compaction entries, which are events and not requests.
     pub compactions: usize,
+    /// None when the selected sessions have no subagent files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Subagents>,
+    /// Main, side and subagent requests together. Present with `subagents`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cost: Option<CostMeasure>,
+}
+
+/// Requests made by subagents, at any depth below a selected session.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subagents {
+    /// Subagents with at least one selected request.
+    pub sessions: usize,
+    /// Assistant messages in their own conversations.
+    pub conversation: RequestStats,
+    pub side: RequestStats,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -157,6 +197,14 @@ impl CostMeasure {
         }
     }
 
+    pub(crate) fn merge(mut self, other: &Self) -> Self {
+        if let Some(sum) = other.sum {
+            *self.sum.get_or_insert(0.0) += sum;
+            self.reported += other.reported;
+        }
+        self
+    }
+
     /// Hide floating point noise below a millionth of a dollar.
     pub(crate) fn rounded(mut self) -> Self {
         self.sum = self.sum.map(|n| (n * 1e6).round() / 1e6);
@@ -182,6 +230,7 @@ pub struct Groups {
 
 /// One row, with a field for each requested dimension.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Group {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub week: Option<Window>,
@@ -194,6 +243,11 @@ pub struct Group {
     pub side: RequestStats,
     /// None when grouping by model, because compactions do not name one.
     pub compactions: Option<usize>,
+    /// Under the session that started them, directly or through another subagent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Subagents>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cost: Option<CostMeasure>,
 }
 
 #[derive(Debug, Default, Serialize)]

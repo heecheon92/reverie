@@ -1,12 +1,12 @@
 //! The Oh My Pi adapter, the only code that knows where OMP keeps sessions and how
 //! it records, trims and compacts them.
 //!
-//! It offers [`discover`], [`read_session`] and [`read_history`]. They read the
-//! on-disk journal without initializing OMP or following references.
+//! It offers [`discover`], [`subagents`], [`read_session`] and [`read_history`].
+//! They read the on-disk journal without initializing OMP or following references.
 mod discover;
 mod history;
 
-pub(crate) use discover::discover;
+pub(crate) use discover::{Subagents, discover, subagents};
 pub(crate) use history::read_history;
 
 use crate::session::{Call, Event, Key, Outcome, Request, Session, Tokens, ToolKind};
