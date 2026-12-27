@@ -238,8 +238,9 @@ fn branches_share_a_past_but_not_each_other() {
         .into_iter()
         .map(|(line, (_, appearances, _))| (line, appearances))
         .collect();
-    // Root: l1, r1, r2, l3. Left: l1, l3. Summary: l2. Right: r1, r2.
-    assert_eq!(seen, [(2, 4), (3, 2), (5, 1), (8, 2)].into());
+    // suppressNote cannot remove a user message.
+    assert_eq!(seen, [(2, 4), (3, 3), (5, 1), (8, 2)].into());
+    assert_eq!(report.diagnostics.unsupported_edits, 1);
     assert_eq!(report.requests.counted, 5);
 }
 
@@ -261,9 +262,27 @@ fn forks_add_new_requests_to_inherited_context() {
         json!({"type":"session", "id":"private-id", "version":3, "inheritedThroughEntryId":"r1"}),
     ];
     declared.extend(fork);
+    let first = run_with(&[declared.clone(), shared], ExposureOptions::default());
+    assert_eq!((first.requests.counted, first.total_byte_requests), (3, 12));
     let report = run(declared);
     assert_eq!(report.requests.counted, 2);
     assert_eq!(report.elements[0].appearances, 2);
+}
+
+#[test]
+fn only_earlier_files_own_copies() {
+    let rows = vec![
+        user("u", None, "a"),
+        request("r", "u"),
+        user("u", None, "bb"),
+        request("r", "u"),
+    ];
+    let report = run_with(&[rows.clone(), rows], ExposureOptions::default());
+    assert_eq!(report.requests.counted, 2);
+    assert_eq!(
+        by_line(&report),
+        [(2, (Some(1), 1, Some(1))), (4, (Some(2), 1, Some(2)))].into()
+    );
 }
 
 #[test]
@@ -296,10 +315,15 @@ fn recorded_edits_shrink_context_from_then_on() {
     let call = json!([{"type":"toolCall", "id":"t", "name":"bash", "arguments":{"command":"x"}},
         {"type":"thinking", "thinking":"private"}]);
     let edit = |ops: Value| json!({"customType":"shake-delta-v1", "data":{"ops":ops}});
+    let mut result = result("x", "r1", "t", "bash", "a long result");
+    result["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"image","data":"blob:private"}));
     let report = run(chain(vec![
         user("u", None, "0123456789"),
         answer("r1", "u", call),
-        result("x", "r1", "t", "bash", "a long result"),
+        result,
         request("r2", "x"),
         entry(
             "e1",
@@ -307,7 +331,7 @@ fn recorded_edits_shrink_context_from_then_on() {
             "custom",
             edit(json!([
                 {"kind":"toolExchange", "entryId":"x", "assistantId":"r1", "toolCallId":"t",
-                    "toolName":"bash", "replacement":"note"},
+                    "toolName":"bash", "level":"collapse", "replacement":"[shaken — recover: artifact://1 (region 2)]"},
                 {"kind":"thinking", "entryId":"r1"},
                 {"kind":"prose", "entryId":"u", "blockIndex":-1, "start":2, "end":8,
                     "replacement":"-"},
@@ -328,9 +352,69 @@ fn recorded_edits_shrink_context_from_then_on() {
     assert_eq!(find(2, "user"), (Some(10), 4, Some(10 + 10 + 5 + 5)));
     // "bash" + {"command":"x"} becomes "bash" + {}.
     assert_eq!(find(3, "toolCalls"), (Some(19), 3, Some(19 + 6 + 6)));
-    assert_eq!(find(4, "toolResult"), (Some(13), 3, Some(13 + 4 + 4)));
+    let notice = "[collapsed 1 tool call (bash) — recover: artifact://1]".len() as u128;
+    assert_eq!(find(4, "toolResult"), (Some(13), 3, Some(13 + 2 * notice)));
+    assert_eq!(find(4, "images"), (None, 1, None));
     assert_eq!(find(3, "reasoning"), (None, 1, None));
     assert_eq!(report.diagnostics.unsupported_edits, 1);
+}
+
+#[test]
+fn rewind_skips_its_parent_summary_but_not_other_branches() {
+    let report = run(vec![
+        entry("s", None, "branch_summary", json!({"summary":"abc"})),
+        entry(
+            "n",
+            Some("s"),
+            "custom_message",
+            json!({"customType":"rewind-report","content":"rewind"}),
+        ),
+        request("r", "n"),
+        request("other", "s"),
+    ]);
+    assert_eq!(report.total_byte_requests, 9);
+}
+
+#[test]
+fn clipped_missing_and_empty_text_are_distinct() {
+    let clipped = "xyz\n\n[Session persistence truncated large content]";
+    let report = run(chain(vec![
+        user("u", None, "a"),
+        answer("a", "u", json!([{"type":"text","text":clipped}])),
+        answer("b", "a", json!([{"type":"text"}])),
+        answer("c", "b", json!([{"type":"text","text":""}])),
+        entry(
+            "d",
+            None,
+            "message",
+            json!({"message":{"role":"bashExecution","command":clipped,"output":"","images":[{}]}}),
+        ),
+        entry(
+            "f",
+            None,
+            "message",
+            json!({"message":{"role":"fileMention","files":[{"content":clipped,"image":{}}]}}),
+        ),
+        entry(
+            "s",
+            None,
+            "compaction",
+            json!({"firstKeptEntryId":"u","summary":clipped,
+            "preserveData":{"openaiRemoteCompaction":{"provider":"","replacementHistory":[]}}}),
+        ),
+        request("q", "s"),
+    ]));
+    assert_eq!(report.diagnostics.partial_elements, 4);
+    assert_eq!(
+        report
+            .elements
+            .iter()
+            .filter(|e| e.source.category == "images")
+            .count(),
+        2
+    );
+    assert_eq!(by_line(&report)[&4], (None, 2, None));
+    assert_eq!(by_line(&report)[&5], (Some(0), 1, Some(0)));
 }
 
 #[test]
@@ -459,6 +543,29 @@ fn agreement_reports_how_steadily_estimates_follow_reported_tokens() {
     let check = report.agreement.as_ref().unwrap();
     assert_eq!((check.requests, check.within_tolerance), (20, 19));
     assert!(format_exposure(&report).contains("95.0% of 20 requests are within 20%"));
+
+    let mut records = vec![user("zero", None, "")];
+    for n in 0..20 {
+        if n == 1 {
+            records.push(user("u", None, "abcdefghijkl"));
+        }
+        let mut r = request(&format!("r{n}"), "zero");
+        let tokens = match n {
+            18 => 150,
+            19 => 100,
+            _ => 120,
+        };
+        r["message"]["contextSnapshot"] = json!({"promptTokens":tokens,"nonMessageTokens":0});
+        records.push(r);
+    }
+    let report = run(chain(records));
+    assert!(
+        format_exposure(&report)
+            .lines()
+            .any(|s| s.contains("User messages") && s.contains("19.5"))
+    );
+    let check = report.agreement.unwrap();
+    assert_eq!((check.requests, check.within_tolerance), (20, 19));
 }
 
 #[test]
@@ -556,10 +663,19 @@ fn reference(records: &[Value]) -> BTreeMap<usize, (u64, u128)> {
                 kept
             }
         };
-        visible.retain(|i| records[*i]["message"]["role"] == "user" || kind(*i) == "compaction");
+        visible.retain(|i| {
+            matches!(
+                records[*i]["message"]["role"].as_str(),
+                Some("user" | "toolResult")
+            ) || matches!(kind(*i), "compaction" | "custom_message")
+        });
         for index in visible {
             let text = match kind(index) {
                 "compaction" => &records[index]["summary"],
+                "custom_message" => &records[index]["content"],
+                _ if records[index]["message"]["role"] == "toolResult" => {
+                    &records[index]["message"]["content"][0]["text"]
+                }
                 _ => &records[index]["message"]["content"],
             };
             let mut size = Some(text.as_str().unwrap().len() as u128);
@@ -567,8 +683,11 @@ fn reference(records: &[Value]) -> BTreeMap<usize, (u64, u128)> {
                 let op = &records[*edit]["data"]["ops"][0];
                 if op["entryId"] == records[index]["id"] {
                     size = match op["kind"].as_str().unwrap() {
-                        "suppressNote" => None,
-                        _ => size.map(|_| op["notice"].as_str().unwrap().len() as u128),
+                        "suppressNote" if kind(index) == "custom_message" => None,
+                        "prune" if records[index]["message"]["role"] == "toolResult" => {
+                            Some(op["notice"].as_str().unwrap().len() as u128)
+                        }
+                        _ => size,
                     };
                 }
             }
@@ -598,8 +717,10 @@ fn one_pass_replay_matches_the_reference_on_random_trees() {
             let parent = if random(5) == 0 { random(n) } else { n - 1 };
             let (id, parent) = (format!("n{n}"), format!("n{parent}"));
             let target = format!("n{}", random(n));
-            records.push(match random(10) {
+            records.push(match random(12) {
                 0..=3 => user(&id, Some(&parent), &"x".repeat(random(30))),
+                9 => result(&id,&parent,"t","read","abc"),
+                10 => entry(&id,Some(&parent),"custom_message",json!({"customType":"interrupted-thinking","content":"note"})),
                 4..=6 => request(&id, &parent),
                 7 => entry(
                     &id,
@@ -610,7 +731,7 @@ fn one_pass_replay_matches_the_reference_on_random_trees() {
                 8 => entry(&id, Some(&parent), "reset_boundary", json!({})),
                 _ => {
                     let kind = ["prune", "suppressNote"][random(2)];
-                    let op = json!({"kind":kind, "entryId":target, "notice":"x".repeat(random(9))});
+                    let op = json!({"kind":kind, "entryId":target, "toolCallId":"t", "notice":"x".repeat(random(9))});
                     let data = json!({"customType":"shake-delta-v1", "data":{"ops":[op]}});
                     entry(&id, Some(&parent), "custom", data)
                 }

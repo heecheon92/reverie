@@ -1,25 +1,54 @@
 //! The Oh My Pi adapter, the only code that knows where OMP keeps sessions and how
 //! it records, trims and compacts them.
 //!
-//! It offers [`discover`], [`subagents`], [`read_session`] and [`read_history`].
-//! They read the on-disk journal without initializing OMP or following references.
+//! Read the on-disk journal without initializing OMP or following references.
 mod discover;
 mod history;
 
-pub(crate) use discover::{Subagents, discover, subagents};
-pub(crate) use history::read_history;
-
-use crate::session::{Call, Event, Key, Outcome, Request, Session, Tokens, ToolKind};
+use crate::{
+    InputError,
+    adapter::{Adapter, Discovery, Source, Subagents},
+    history::History,
+    jsonl::{Line, Lines, Object, get, id},
+    session::{Call, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
+};
 use chrono::DateTime;
-use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{HashMap, HashSet},
-    io::{self, BufRead, BufReader, Read},
-    ops::RangeInclusive,
-    path::Path,
-};
+use std::{io, ops::RangeInclusive, path::Path};
+
+pub(crate) struct Omp;
+
+impl Adapter for Omp {
+    fn discover(
+        &self,
+        sessions: Option<&Path>,
+        exclude: &[String],
+    ) -> Result<Discovery, InputError> {
+        discover::discover(sessions, exclude)
+    }
+
+    fn subagents(&self, selected: &[Source], since: Option<i64>) -> Subagents {
+        let mut found = Subagents::default();
+        for (top, source) in selected.iter().enumerate() {
+            discover::subagents(&source.path, top, since, &mut found);
+        }
+        found
+    }
+
+    fn read_session(
+        &self,
+        path: &Path,
+        range: Option<&RangeInclusive<i64>>,
+        models: bool,
+    ) -> io::Result<Option<Session>> {
+        read_session(path, range, models)
+    }
+
+    fn read_history(&self, path: &Path) -> io::Result<Option<History>> {
+        history::read_history(path)
+    }
+}
 
 // Purposes come from the trace, so only names OMP itself defines may reach a report.
 const PURPOSES: &[&str] = &[
@@ -80,17 +109,6 @@ fn tool_kind(name: &str) -> ToolKind {
     }
 }
 
-// Borrow raw fields so large or deeply nested unrelated payloads need no value tree.
-type Object<'a> = HashMap<String, &'a RawValue>;
-
-fn get<'a, T: Deserialize<'a>>(obj: &Object<'a>, name: &str) -> Option<T> {
-    serde_json::from_str(obj.get(name)?.get()).ok()
-}
-
-fn id(obj: &Object, name: &str) -> Option<String> {
-    get::<String>(obj, name).filter(|s| !s.is_empty())
-}
-
 fn timestamp(entry: &Object, message: &Object) -> Option<i64> {
     let value = entry
         .get("timestamp")
@@ -135,20 +153,26 @@ fn timestamp(entry: &Object, message: &Object) -> Option<i64> {
 
 fn tokens(record: &Object) -> Tokens {
     let Some(usage) = get::<Object>(record, "usage") else {
-        return [None; 5];
+        return Tokens::default();
     };
-    ["input", "output", "cacheRead", "cacheWrite", "totalTokens"].map(|k| {
+    let counter = |k| {
         get::<f64>(&usage, k)
             .filter(|n| n.fract() == 0.0 && (0.0..=crate::MAX_SAFE_INTEGER as f64).contains(n))
             .map(|n| n as u64)
-    })
+    };
+    Tokens {
+        uncached_input: counter("input"),
+        output: counter("output"),
+        cache_read: counter("cacheRead"),
+        cache_write: counter("cacheWrite"),
+        total: counter("totalTokens"),
+    }
 }
 
 // All three counters are needed, and a call that failed early or a local helper
 // reports only zeros. Neither says how large the context was.
 fn context(usage: &Tokens) -> Option<u64> {
-    let [input, _, read, write, _] = *usage;
-    Some(input? + read? + write?).filter(|n| *n > 0)
+    Some(usage.uncached_input? + usage.cache_read? + usage.cache_write?).filter(|n| *n > 0)
 }
 
 fn cost(record: &Object) -> Option<f64> {
@@ -176,7 +200,12 @@ fn is_uri(path: &str) -> bool {
 // Forks and copied journals repeat entries verbatim. Short entry IDs alone could
 // collide across sessions, so an entry without its own timestamp has no identity.
 fn entry_key(entry: &Object) -> Option<Key> {
-    let identity = (id(entry, "id")?, id(entry, "timestamp")?);
+    let entry_id = id(entry, "id")?;
+    let time = match id(entry, "timestamp") {
+        Some(text) => Value::String(text),
+        None => Value::from(get::<f64>(entry, "timestamp")?),
+    };
+    let identity = (entry_id, time);
     Some(Sha256::digest(serde_json::to_vec(&identity).ok()?).into())
 }
 
@@ -303,9 +332,6 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
     }
 }
 
-// Limit the allocation even if a damaged journal has no line breaks.
-const MAX_LINE: usize = 16 * 1024 * 1024;
-
 /// What the header and unreadable lines say about a whole file.
 #[derive(Default)]
 struct Journal {
@@ -321,41 +347,22 @@ fn visit(
     path: &Path,
     mut each: impl FnMut(usize, &str, &Object, bool),
 ) -> io::Result<Option<Journal>> {
-    let mut reader = BufReader::new(discover::open_journal(path)?);
-    let mut buf = Vec::new();
+    let mut lines = Lines::open(path)?;
     let mut journal = Journal::default();
     let mut header = false;
     let mut inherited = None;
     for line in 1.. {
-        buf.clear();
-        if reader
-            .by_ref()
-            .take(MAX_LINE as u64 + 1)
-            .read_until(b'\n', &mut buf)?
-            == 0
-        {
-            break;
-        }
-        if buf.last() == Some(&b'\n') {
-            buf.pop();
-        }
-        if buf.len() > MAX_LINE {
-            if !header {
-                return Ok(None);
+        let parsed = match lines.next()? {
+            None => break,
+            Some(Line::Blank) => continue,
+            Some(Line::Oversized) if header => {
+                journal.oversized += 1;
+                continue;
             }
-            reader.skip_until(b'\n')?;
-            journal.oversized += 1;
-            continue;
-        }
-        let text = std::str::from_utf8(&buf)
-            .ok()
-            .map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'));
-        if text == Some("") {
-            continue;
-        }
-        let parsed = text
-            .and_then(|s| serde_json::from_str::<Object>(s).ok())
-            .and_then(|entry| Some((id(&entry, "type")?, entry)));
+            Some(Line::Oversized) => return Ok(None),
+            Some(Line::Malformed) => None,
+            Some(Line::Object(entry)) => id(&entry, "type").map(|kind| (kind, entry)),
+        };
         let Some((kind, entry)) = parsed else {
             if !header {
                 return Ok(None);
@@ -376,6 +383,10 @@ fn visit(
             }
             journal.parent = id(&entry, "parentSession").is_some();
             inherited = id(&entry, "inheritedThroughEntryId");
+            let declared = entry.get("inheritedThroughEntryId");
+            if inherited.is_none() && declared.is_some_and(|raw| raw.get() != "null") {
+                return Ok(None);
+            }
             header = true;
             continue;
         }
@@ -390,44 +401,31 @@ fn visit(
     Ok((header && inherited.is_none()).then_some(journal))
 }
 
-/// Skip entries in `seen` and add the selected ones once the file is accepted.
-/// Keep model names only if `models` asks for them.
-pub(crate) fn read_session(
+fn read_session(
     path: &Path,
     range: Option<&RangeInclusive<i64>>,
     models: bool,
-    seen: &mut HashSet<Key>,
 ) -> io::Result<Option<Session>> {
     let mut session = Session::default();
-    let mut fresh = Vec::new();
     let journal = visit(path, |line, kind, entry, inherited| {
         if inherited {
             session.inherited += 1;
             return;
         }
-        let key = entry_key(entry);
-        let compaction = kind == "compaction";
-        if key.is_some_and(|k| seen.contains(&k)) {
-            if !compaction {
-                session.has_activity = true;
-                session.copied += 1;
-            }
-            return;
-        }
         let selected =
             |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms)));
-        if compaction {
+        if kind == "compaction" {
             let time = timestamp(entry, &Object::new());
             if selected(time) {
-                session.compactions.push(time);
-                fresh.extend(key);
+                session.compactions.push((entry_key(entry), time));
             }
             return;
         }
         let msg = get::<Object>(entry, "message").unwrap_or_default();
+        let mut malformed = 0;
         let event = match kind {
             "model_usage" => Event::Auxiliary(tokens(entry)),
-            "message" => match message(&msg, &mut session.malformed) {
+            "message" => match message(&msg, &mut malformed) {
                 Some(e) => e,
                 None => {
                     session.malformed += 1;
@@ -438,34 +436,38 @@ pub(crate) fn read_session(
         };
         session.has_activity = true;
         let time = timestamp(entry, &msg);
-        session.undated += usize::from(time.is_none());
-        if selected(time) {
-            let request = match &event {
-                Event::Assistant { usage, .. } => Some((usage, &msg, None)),
-                Event::Auxiliary(usage) => {
-                    let raw = id(entry, "purpose");
-                    Some((usage, entry, Some(purpose(raw.as_deref()))))
-                }
-                _ => None,
-            };
-            if let Some((usage, record, purpose)) = request {
-                session.requests.push(Request {
-                    time,
-                    purpose,
-                    context: context(usage),
-                    cost: cost(record),
-                    model: models.then(|| model(record)).flatten(),
-                });
-            }
-            session.events.push((line, event));
-            fresh.extend(key);
+        if !selected(time) {
+            session.malformed += malformed;
+            session.undated += usize::from(time.is_none());
+            return;
         }
+        let request = match &event {
+            Event::Assistant { usage, .. } => Some((usage, &msg, None)),
+            Event::Auxiliary(usage) => {
+                let raw = id(entry, "purpose");
+                Some((usage, entry, Some(purpose(raw.as_deref()))))
+            }
+            _ => None,
+        }
+        .map(|(usage, record, purpose)| Request {
+            purpose,
+            context: context(usage),
+            cost: cost(record),
+            model: models.then(|| model(record)).flatten(),
+        });
+        session.records.push(Record {
+            key: entry_key(entry),
+            time,
+            line,
+            event,
+            request,
+            malformed,
+        });
     })?;
     Ok(journal.map(|journal| {
         session.parent = journal.parent;
         session.malformed += journal.malformed;
         session.oversized = journal.oversized;
-        seen.extend(fresh);
         session
     }))
 }

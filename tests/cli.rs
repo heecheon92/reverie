@@ -159,7 +159,7 @@ fn exposure_reports_in_both_formats() {
     let json = cli(&[&args[..], &["--json"]].concat(), 0);
     let report: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(report["method"], "sessionReplay");
-    assert_eq!(report["estimatorVersion"], 1);
+    assert_eq!(report["estimatorVersion"], 2);
     assert_eq!(report["requests"]["counted"], 1);
     assert!(report.get("sources").is_none());
     for output in [text, json] {

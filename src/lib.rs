@@ -11,15 +11,19 @@
 //! println!("{}", format_report(&report));
 //! # Ok::<(), reverie::InputError>(())
 //! ```
+mod adapter;
 mod analyze;
 mod exposure;
 mod format;
 mod history;
+mod jsonl;
 mod omp;
+mod parallel;
 mod report;
 mod requests;
 mod session;
 
+use adapter::Adapter;
 use chrono::{DateTime, SecondsFormat, Utc};
 use exposure::Collector;
 use indexmap::IndexMap;
@@ -131,6 +135,10 @@ impl Selection {
     }
 }
 
+fn adapter() -> impl Adapter {
+    omp::Omp
+}
+
 /// Scan a selection synchronously. Inspect scan and diagnostics for incomplete coverage.
 /// No model calls, writes, agent activation or persistent index.
 pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
@@ -152,7 +160,8 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     if (1..by.len()).any(|i| by[..i].contains(&by[i])) {
         return Err(InputError("--group-by accepts each dimension once."));
     }
-    let found = omp::discover(options.sessions.as_deref(), &options.exclude)?;
+    let adapter = adapter();
+    let found = adapter.discover(options.sessions.as_deref(), &options.exclude)?;
     let mut report = Report {
         schema_version: 1,
         window,
@@ -177,93 +186,93 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     let mut log = requests::Log::default();
     let models = by.contains(&GroupBy::Model);
     let since = range.as_ref().map(|r| *r.start());
-    let mut subagents = omp::Subagents::default();
-    let mut started_by = Vec::new();
-    for (index, source) in found.files.into_iter().enumerate() {
-        // A subagent can have activity in the window when its parent has none.
-        omp::subagents(&source.path, since, &mut subagents);
-        started_by.resize(subagents.files.len(), (index + 1, source.relative.clone()));
+    // A subagent can have activity even if its parent is unreadable or outside the window.
+    let subagents = adapter.subagents(&found.files, since);
+    let read = |path: &PathBuf| adapter.read_session(path, range.as_ref(), models);
+    let read_main = |source: &adapter::Source| read(&source.path);
+    parallel::in_order(&found.files, read_main, |index, result| {
         let d = &mut report.diagnostics;
-        let session = match omp::read_session(&source.path, range.as_ref(), models, &mut seen) {
+        let mut session = match result {
             Ok(Some(s)) => s,
             Ok(None) => {
                 d.rejected_files += 1;
-                continue;
+                return;
             }
             Err(_) => {
                 d.unreadable_files += 1;
-                continue;
+                return;
             }
         };
+        let copied = session.merge(&mut seen);
         d.malformed += session.malformed;
         d.oversized += session.oversized;
         d.inherited_entries_skipped += session.inherited;
-        d.copied_entries_skipped += session.copied;
+        d.copied_entries_skipped += copied;
         d.missing_timestamp += session.undated;
-        if !session.has_activity {
-            report.scan.empty += 1;
-            continue;
+        // A selected compaction belongs to this file even without selected activity.
+        let number = index + 1;
+        log.add_main(number, &mut session);
+        if (!session.records.is_empty() || !session.compactions.is_empty())
+            && let Some(sources) = &mut report.sources
+        {
+            sources.insert(format!("S{number}"), found.files[index].relative.clone());
         }
-        if session.events.is_empty() {
-            if session.copied > 0 {
+        if session.records.is_empty() {
+            if !session.has_activity {
+                report.scan.empty += 1;
+            } else if copied > 0 {
                 report.scan.copied += 1;
             } else {
                 report.scan.outside_window += 1;
             }
-            continue;
+            return;
         }
         d.parent_sessions += usize::from(session.parent);
-        let number = index + 1;
-        log.requests
-            .extend(session.requests.into_iter().map(|r| (number, r)));
-        log.compactions
-            .extend(session.compactions.into_iter().map(|t| (number, t)));
-        let alias = format!("S{number}");
-        if let Some(sources) = &mut report.sources {
-            sources.insert(alias.clone(), source.relative);
-        }
-        analyze::analyze(session.events, &alias, &mut report);
-    }
+        let events = session.records.into_iter().map(|r| (r.line, r.event));
+        analyze::analyze(events, &format!("S{number}"), &mut report);
+    });
     // Read after every selected session, so history a subagent copied stays with
     // the original and the main numbers never depend on subagents.
-    let mut scan = SubagentScan {
-        files: subagents.files.len() + subagents.unmodified,
-        unmodified: subagents.unmodified,
-        advisor_files: subagents.advisors,
-        compressed_files: subagents.compressed,
-        unreadable_directories: subagents.unreadable_directories,
-        ..Default::default()
-    };
-    if scan.files + scan.advisor_files + scan.compressed_files + scan.unreadable_directories > 0 {
+    if let Some(mut scan) = subagents.scan() {
         let mut requests = Vec::new();
-        let files = subagents.files.iter().zip(started_by).enumerate();
-        for (agent, (path, (session, relative))) in files {
-            let read = match omp::read_session(path, range.as_ref(), models, &mut seen) {
+        let read_agent = |(path, _): &(PathBuf, usize)| read(path);
+        parallel::in_order(&subagents.files, read_agent, |agent, result| {
+            let mut read = match result {
                 Ok(Some(read)) => read,
                 Ok(None) => {
                     scan.rejected_files += 1;
-                    continue;
+                    return;
                 }
                 Err(_) => {
                     scan.unreadable_files += 1;
-                    continue;
+                    return;
                 }
             };
+            let top = subagents.files[agent].1;
+            scan.copied_entries_skipped += read.merge(&mut seen);
             scan.malformed += read.malformed;
             scan.oversized += read.oversized;
             scan.missing_timestamp += read.undated;
-            scan.copied_entries_skipped += read.copied;
-            if let Some(sources) = &mut report.sources
-                && !read.requests.is_empty()
-            {
-                sources.entry(format!("S{session}")).or_insert(relative);
+            let session = top + 1;
+            let before = requests.len();
+            for record in read.records {
+                if let Some(request) = record.request {
+                    requests.push(SubagentRequest {
+                        session,
+                        agent,
+                        time: record.time,
+                        request,
+                    });
+                }
             }
-            requests.extend(read.requests.into_iter().map(|request| SubagentRequest {
-                session,
-                agent,
-                request,
-            }));
-        }
+            if let Some(sources) = &mut report.sources
+                && requests.len() > before
+            {
+                sources
+                    .entry(format!("S{session}"))
+                    .or_insert_with(|| found.files[top].relative.clone());
+            }
+        });
         log.subagents = Some(requests);
         report.subagent_scan = Some(scan);
     }
@@ -280,7 +289,8 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
 /// Replay each selected journal and estimate exposure. Reads local files only.
 pub fn exposure(options: &ExposureOptions) -> Result<ExposureReport, InputError> {
     let selection = Selection::new(options.last.as_deref(), options.now_ms)?;
-    let found = omp::discover(options.sessions.as_deref(), &options.exclude)?;
+    let adapter = adapter();
+    let found = adapter.discover(options.sessions.as_deref(), &options.exclude)?;
     let mut scan = ExposureScan {
         files: found.files.len(),
         excluded: found.excluded,
@@ -290,16 +300,17 @@ pub fn exposure(options: &ExposureOptions) -> Result<ExposureReport, InputError>
     let mut diagnostics = ExposureDiagnostics::default();
     let mut sources = options.show_sources.then(IndexMap::new);
     let mut collector = Collector::default();
-    for (index, file) in found.files.into_iter().enumerate() {
-        let history = match omp::read_history(&file.path) {
+    let read = |file: &adapter::Source| adapter.read_history(&file.path);
+    parallel::in_order(&found.files, read, |index, result| {
+        let history = match result {
             Ok(Some(history)) => history,
             Ok(None) => {
                 scan.rejected_files += 1;
-                continue;
+                return;
             }
             Err(_) => {
                 scan.unreadable_files += 1;
-                continue;
+                return;
             }
         };
         diagnostics.malformed += history.malformed;
@@ -311,9 +322,9 @@ pub fn exposure(options: &ExposureOptions) -> Result<ExposureReport, InputError>
             diagnostics.unsupported_edits += history.unsupported_edits;
             scan.sessions += 1;
             if let Some(sources) = &mut sources {
-                sources.insert(alias, file.relative);
+                sources.insert(alias, found.files[index].relative.clone());
             }
         }
-    }
+    });
     Ok(collector.report(selection.window, scan, diagnostics, sources))
 }

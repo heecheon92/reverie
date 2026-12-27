@@ -91,7 +91,7 @@ pub fn format_exposure(report: &ExposureReport) -> String {
                 label(source.source),
                 number(source.elements),
                 known(source.initial_bytes),
-                number(source.appearances / source.elements as u128),
+                format!("{:.1}", source.appearances as f64 / source.elements as f64),
                 known(source.byte_requests),
                 source
                     .byte_requests

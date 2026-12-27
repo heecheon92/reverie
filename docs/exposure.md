@@ -60,6 +60,7 @@ Every entry names its parent. A request's context is the chain of ancestors abov
 | `reset_boundary` (`/clear`) | Context becomes empty |
 | `custom` entry of type `shake-delta-v1` | A recorded trim. Earlier elements shrink or disappear from then on |
 | Failed or aborted assistant turn | Its content and the results of its tool calls are dropped, as OMP does |
+| Rewind report directly after a branch summary | Replaces that summary |
 
 - **Windows.** `--last` counts only requests inside the window. Earlier content still in context is included.
 - **Old journals.** A journal without parent links is treated as one chain.
@@ -78,12 +79,12 @@ The text report has a table by source, the ten highest elements, a check line an
 ```text
 By source · share of measured exposure, not of all model input
   Source          Elements  Initial size  Avg requests  Exposure  Share
-  read results          96        1.6 MB            61  100.0 MB  50.0%
-  bash results         120      700.0 KB            70   50.0 MB  25.0%
-  Tool calls           380      240.0 KB            85   20.0 MB  10.0%
-  Assistant text       300      200.0 KB            80   16.0 MB   8.0%
-  User messages         40       90.0 KB           150   14.0 MB   7.0%
-  Reasoning            210       unknown            80   unknown      –
+  read results          96        1.6 MB          61.4  100.0 MB  50.0%
+  bash results         120      700.0 KB          70.2   50.0 MB  25.0%
+  Tool calls           380      240.0 KB          85.0   20.0 MB  10.0%
+  Assistant text       300      200.0 KB          80.3   16.0 MB   8.0%
+  User messages         40       90.0 KB         150.5   14.0 MB   7.0%
+  Reasoning            210       unknown          80.1   unknown      –
 
 Highest exposure · session:line · smaller after OMP trims an element
   Evidence        Source  Initial size  Requests   Exposure
@@ -102,7 +103,7 @@ Check against reported tokens
 - **`≥`** (`partial: true` in JSON) means the journal is known to hold less than the model received. The value is a minimum.
 - In the last element row, exposure is below size × requests because OMP trimmed the element while it was in context.
 
-JSON (`schemaVersion: 1`, `method: "sessionReplay"`, `estimatorVersion: 1`) lists every element that at least one counted request carried, highest first.
+JSON (`schemaVersion: 1`, `method: "sessionReplay"`, `estimatorVersion: 2`) lists every element that at least one counted request carried, highest first.
 
 | Field | Meaning |
 | --- | --- |
@@ -123,7 +124,7 @@ The `agreement` field tests whether the replay drifts from what providers report
 
 1. Take counted requests where OMP recorded a `contextSnapshot`. Conversation tokens are `promptTokens` minus `nonMessageTokens`. The second number is OMP's own estimate of instructions and tools.
 2. For each model with at least 20 such requests, compute estimated bytes per conversation token for every request.
-3. Report how many requests are within 20% of their model's median.
+3. Report how many requests are within 20% of their model's median, including exactly 20%. The median is the nearest-rank P50, as in reflect.
 
 Bytes per token differ a lot between models, so each request is judged only against its own model.
 
@@ -154,7 +155,12 @@ Known errors in what is measured:
 | Encrypted provider summary | Only the kept messages inside it have a size. Marked partial |
 | Partial text trims | Offsets are UTF-16 units, so the new size is exact only for ASCII |
 | Entry written while a request was already running, such as a queued message | Counted from that request, though it was sent with the next |
-| Edit kinds Reverie does not know | Ignored and counted in coverage as context edits not understood |
+| Edits Reverie does not know or cannot match to the right kind of content | Ignored and counted in coverage as context edits not understood |
+| Tool call without a result on the same branch | Counted, although OMP leaves it out |
+| Tool call ID used again on another branch | A trim or a dropped turn can affect the wrong call |
+| Several trims of the same content | Applied in recorded order without checking OMP's digests or positions, so the size can differ |
+| Image-only content replaced by a notice | The notice is not counted |
+| OMP's experimental context rollover | Prompts it keeps outside the recorded tail are missing |
 | Entry whose parent is missing | Its chain starts from nothing. Counted in coverage |
 
 ## What to do with a high element

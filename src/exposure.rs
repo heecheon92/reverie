@@ -14,7 +14,7 @@ use std::{
 };
 
 /// Change this when the same journal could give different numbers.
-const ESTIMATOR_VERSION: u8 = 1;
+const ESTIMATOR_VERSION: u8 = 2;
 
 #[derive(Debug, Default)]
 pub struct ExposureOptions {
@@ -324,18 +324,19 @@ fn agreement(totals: Totals) -> Option<Agreement> {
         within_tolerance: 0,
         tolerance_percent: TOLERANCE,
     };
-    for pairs in totals.into_values().filter(|pairs| pairs.len() >= MINIMUM) {
-        let mut ratios: Vec<_> = pairs
+    for mut pairs in totals.into_values().filter(|pairs| pairs.len() >= MINIMUM) {
+        // Nearest-rank P50. Cross-products keep the inclusive 20% boundary exact.
+        let rank = pairs.len().div_ceil(2) - 1;
+        let product = |a: u64, b: u64| u128::from(a) * u128::from(b);
+        let (_, &mut (bytes, tokens), _) = pairs
+            .select_nth_unstable_by(rank, |&(a, b), &(c, d)| product(a, d).cmp(&product(c, b)));
+        out.requests += pairs.len();
+        out.within_tolerance += pairs
             .iter()
-            .map(|(bytes, tokens)| *bytes as f64 / *tokens as f64)
-            .collect();
-        ratios.sort_unstable_by(f64::total_cmp);
-        let median = ratios[ratios.len().div_ceil(2) - 1];
-        let limit = median * f64::from(TOLERANCE) / 100.0;
-        out.requests += ratios.len();
-        out.within_tolerance += ratios
-            .iter()
-            .filter(|ratio| (*ratio - median).abs() <= limit)
+            .filter(|&&(b, t)| {
+                let baseline = product(bytes, t);
+                product(b, tokens).abs_diff(baseline) <= baseline / 5
+            })
             .count();
     }
     (out.requests > 0).then_some(out)
@@ -389,8 +390,7 @@ impl Collector {
         reader: Option<&str>,
         range: Option<&RangeInclusive<i64>>,
     ) -> bool {
-        let new = request.key.is_none_or(|key| self.seen.insert(key));
-        if request.inherited || !new {
+        if request.inherited || request.key.is_some_and(|key| self.seen.contains(&key)) {
             return false;
         }
         self.undated += usize::from(request.time.is_none());
@@ -464,7 +464,6 @@ impl Collector {
                 if self.counts(request, reader, range) {
                     state.requests += 1;
                     if let Some(tokens) = request.conversation_tokens
-                        && state.active_bytes > 0
                         && let Some(model) = &request.model
                     {
                         let pair = (state.active_bytes, tokens);
@@ -481,6 +480,18 @@ impl Collector {
                 stack.push(Visit::Enter(first));
             }
         }
+        // Like Session::merge, deduplicate against earlier files only.
+        self.seen
+            .extend(nodes.iter().filter_map(|node| match &node.action {
+                Action::Request(r)
+                    if !r.inherited
+                        && range.is_none_or(|w| r.time.is_some_and(|t| w.contains(&t))) =>
+                {
+                    r.key
+                }
+                _ => None,
+            }));
+        let first = self.elements.len();
         for (part, cell) in history.parts.iter().zip(state.cells) {
             if cell.appearances == 0 {
                 continue;
@@ -490,9 +501,10 @@ impl Collector {
                 Some(key) => *self.index.entry((key, part.source)).or_insert(next),
                 None => next,
             };
-            if slot < next {
+            if slot < first {
                 let element = &mut self.elements[slot];
                 element.appearances += cell.appearances;
+                element.partial |= part.partial;
                 if let Some(more) = cell.byte_requests {
                     *element.byte_requests.get_or_insert(0) += more;
                 }

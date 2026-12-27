@@ -1,21 +1,13 @@
-use crate::InputError;
+use crate::{
+    InputError,
+    adapter::{Discovery, Source, Subagents},
+    jsonl::open_journal,
+};
 use std::{
     collections::HashSet,
     env, fs, io,
     path::{Path, PathBuf, absolute},
 };
-
-pub(crate) struct Source {
-    pub path: PathBuf,
-    pub relative: String,
-}
-
-#[derive(Default)]
-pub(crate) struct Discovery {
-    pub files: Vec<Source>,
-    pub excluded: usize,
-    pub unreadable_directories: usize,
-}
 
 const INVALID_ROOT: InputError =
     InputError("Specify a readable OMP session directory or .jsonl file with --sessions.");
@@ -92,6 +84,7 @@ fn valid_exclusion(name: &str) -> bool {
 
 fn entries(dir: &Path) -> io::Result<(HashSet<String>, Vec<String>)> {
     let mut files = HashSet::new();
+    let mut archived = HashSet::new();
     let mut folders = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -100,12 +93,18 @@ fn entries(dir: &Path) -> io::Result<(HashSet<String>, Vec<String>)> {
             .file_name()
             .into_string()
             .map_err(|_| io::ErrorKind::InvalidData)?;
-        if kind.is_file() && name.ends_with(".jsonl") {
-            files.insert(name);
-        } else if kind.is_dir() {
+        if kind.is_dir() {
             folders.push(name);
+        } else if kind.is_file() {
+            if name.ends_with(".jsonl") {
+                files.insert(name);
+            } else if let Some(stem) = name.strip_suffix(".jsonl.gz") {
+                archived.insert(stem.to_owned());
+            }
         }
     }
+    // OMP archives the parent but moves its child journals intact.
+    folders.retain(|name| !archived.contains(name));
     Ok((files, folders))
 }
 
@@ -141,7 +140,7 @@ fn scan_directory(
     Ok(())
 }
 
-pub(crate) fn discover(
+pub(super) fn discover(
     sessions: Option<&Path>,
     exclude: &[String],
 ) -> Result<Discovery, InputError> {
@@ -199,20 +198,9 @@ pub(crate) fn discover(
     Ok(result)
 }
 
-/// Transcripts of the subagents a session started, at any depth.
-#[derive(Default)]
-pub(crate) struct Subagents {
-    pub files: Vec<PathBuf>,
-    /// Found but last modified before the time of interest, so not in `files`.
-    pub unmodified: usize,
-    pub advisors: usize,
-    pub compressed: usize,
-    pub unreadable_directories: usize,
-}
-
 /// Look beside `session` by the rules of OMP's `listSubSessionFiles`. OMP appends
 /// to a transcript, so one last modified before `since` holds nothing later.
-pub(crate) fn subagents(session: &Path, since: Option<i64>, found: &mut Subagents) {
+pub(super) fn subagents(session: &Path, top: usize, since: Option<i64>, found: &mut Subagents) {
     // Allow for coarse file times and clock corrections.
     const MARGIN_MS: i64 = 86_400_000;
     let dir = session.with_extension("");
@@ -228,21 +216,26 @@ pub(crate) fn subagents(session: &Path, since: Option<i64>, found: &mut Subagent
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name != "changes.jsonl" && !name.contains(".bak"))
+        .filter(|name| !name.contains(".bak"))
+        .filter(|name| name.strip_suffix(".gz").unwrap_or(name) != "changes.jsonl")
         .collect();
     names.sort_unstable();
     for name in &names {
         let advisor = name.starts_with("__advisor.");
         if let Some(plain) = name.strip_suffix(".gz") {
             // During cleanup both can exist, and the plain file is the live one.
-            if !plain.ends_with(".jsonl") || names.iter().any(|other| other == plain) {
+            if !plain.ends_with(".jsonl")
+                || names
+                    .binary_search_by(|other| other.as_str().cmp(plain))
+                    .is_ok()
+            {
                 continue;
             }
             if advisor {
                 found.advisors += 1;
             } else {
                 found.compressed += 1;
-                subagents(&dir.join(plain), since, found);
+                subagents(&dir.join(plain), top, since, found);
             }
         } else if name.ends_with(".jsonl") {
             if advisor {
@@ -257,25 +250,10 @@ pub(crate) fn subagents(session: &Path, since: Option<i64>, found: &mut Subagent
             if old.is_some_and(|(since, modified)| modified.saturating_add(MARGIN_MS) < since) {
                 found.unmodified += 1;
             } else {
-                found.files.push(path.clone());
+                found.files.push((path.clone(), top));
             }
             // After its parent, which owns any history it copied.
-            subagents(&path, since, found);
+            subagents(&path, top, since, found);
         }
     }
-}
-
-// Check the leaf again at open time. Avoid hanging on a file replaced by a FIFO.
-pub(crate) fn open_journal(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.read(true).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    Ok(file)
 }

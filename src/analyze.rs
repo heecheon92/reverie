@@ -6,7 +6,11 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 
 /// Group only within a single journal and selected event window.
-pub(crate) fn analyze(events: Vec<(usize, Event)>, session: &str, report: &mut Report) {
+pub(crate) fn analyze(
+    events: impl Iterator<Item = (usize, Event)>,
+    session: &str,
+    report: &mut Report,
+) {
     let s = &mut report.summary;
     let d = &mut report.diagnostics;
     let mut pending: HashMap<String, Option<(usize, Call)>> = HashMap::new();

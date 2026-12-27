@@ -2,12 +2,13 @@
 //!
 //! This follows the parts of OMP's `buildSessionContext` that persisted records
 //! can support. docs/exposure.md lists what it leaves out.
-use super::{Object, context, entry_key, get, id, model, timestamp, tokens, visit};
+use super::{context, entry_key, model, timestamp, tokens, visit};
 use crate::{
     history::{
         ASSISTANT, Action, Change, History, IMAGES, INJECTED, Keep, Node, Part, REASONING, Request,
         SUMMARY, Source, TOOL_CALLS, USER,
     },
+    jsonl::{Object, get, id},
     session::Key,
 };
 use serde_json::value::RawValue;
@@ -50,40 +51,45 @@ struct Reader {
     calls: HashMap<String, Option<(usize, u64)>>,
 }
 
+#[derive(Default)]
 struct Text {
     bytes: Option<u64>,
+    missing: bool,
     images: bool,
     partial: bool,
+}
+
+impl Text {
+    fn add(&mut self, value: Option<&str>) {
+        if let Some(s) = value {
+            *self.bytes.get_or_insert(0) += s.len() as u64;
+            self.partial |= s.ends_with(CLIPPED);
+        } else {
+            self.missing = true;
+        }
+    }
 }
 
 // OMP ends a stored string with this notice when it clips more than 500,000 characters.
 const CLIPPED: &str = "[Session persistence truncated large content]";
 
 fn text(record: &Object, field: &str) -> Text {
-    let mut out = Text {
-        bytes: None,
-        images: false,
-        partial: false,
-    };
-    if let Some(text) = get::<String>(record, field) {
-        out.partial = text.ends_with(CLIPPED);
-        out.bytes = Some(text.len() as u64);
+    let mut out = Text::default();
+    if let Some(s) = get::<String>(record, field) {
+        out.add(Some(&s));
     } else if let Some(blocks) = get::<Vec<&RawValue>>(record, field) {
-        let mut sum = 0;
-        let mut found = blocks.is_empty();
         for raw in blocks {
             let Ok(block) = serde_json::from_str::<Object>(raw.get()) else {
                 continue;
             };
-            if id(&block, "type").as_deref() == Some("image") {
-                out.images = true;
-            } else if let Some(text) = get::<String>(&block, "text") {
-                found = true;
-                out.partial |= text.ends_with(CLIPPED);
-                sum += text.len() as u64;
+            match id(&block, "type").as_deref() {
+                Some("image" | "input_image") => out.images = true,
+                Some("text" | "input_text" | "output_text") => {
+                    out.add(get::<String>(&block, "text").as_deref())
+                }
+                _ => {}
             }
         }
-        out.bytes = found.then_some(sum);
     }
     out
 }
@@ -94,8 +100,15 @@ fn truthy(record: &Object, field: &str) -> bool {
         .is_some_and(|raw| !matches!(raw.get(), "null" | "false"))
 }
 
-fn length(record: &Object, field: &str) -> u64 {
-    get::<String>(record, field).map_or(0, |s| s.len() as u64)
+// The journal records a planning placeholder. OMP writes its own notice instead.
+fn collapsed_bytes(tool: &str, replacement: &str) -> u64 {
+    let url = replacement
+        .split_once("— recover: ")
+        .and_then(|(_, rest)| rest.split(char::is_whitespace).next())
+        .filter(|url| !url.is_empty());
+    ("[collapsed 1 tool call ()]".len()
+        + tool.len()
+        + url.map_or(0, |s| " — recover: ".len() + s.len())) as u64
 }
 
 // OMP keeps these mode notes out of rebuilt context.
@@ -124,8 +137,9 @@ impl Reader {
     }
 
     fn push_text(&mut self, entry: &Entry, source: Source, text: Text) {
-        if text.bytes.is_some() || !text.images {
-            self.push(entry, source, text.bytes, text.partial);
+        if text.bytes.is_some() || text.missing || !text.images {
+            let bytes = text.bytes.filter(|_| !text.missing);
+            self.push(entry, source, bytes, text.partial);
         }
         if text.images {
             self.push(entry, IMAGES, None, false);
@@ -138,25 +152,27 @@ impl Reader {
             || matches!(id(msg, "stopReason").as_deref(), Some("error" | "aborted"));
         let Some(blocks) = get::<Vec<&RawValue>>(msg, "content") else {
             if !dropped {
-                self.push(entry, ASSISTANT, None, false);
+                self.push_text(entry, ASSISTANT, text(msg, "content"));
             }
             return;
         };
-        let (mut words, mut calls, mut reasoning) = (0, 0, false);
+        let (mut words, mut calls, mut reasoning) = (Text::default(), Text::default(), false);
         let mut found = Vec::new();
         for raw in blocks {
             let Ok(block) = serde_json::from_str::<Object>(raw.get()) else {
                 continue;
             };
             match id(&block, "type").as_deref() {
-                Some("text") => words += length(&block, "text"),
+                Some("text") => words.add(get::<String>(&block, "text").as_deref()),
                 Some("thinking" | "redactedThinking") => reasoning = true,
                 Some("toolCall") => {
-                    let arguments = block
-                        .get("arguments")
-                        .map_or(0, |raw| raw.get().len() as u64);
-                    calls += length(&block, "name") + arguments;
-                    found.extend(id(&block, "id").map(|id| (id, arguments)));
+                    let args = block.get("arguments").map(|raw| raw.get());
+                    calls.add(get::<String>(&block, "name").as_deref());
+                    calls.add(args);
+                    calls.partial |= args.is_some_and(|s| s.contains(CLIPPED));
+                    found.extend(
+                        id(&block, "id").map(|id| (id, args.map_or(0, |s| s.len() as u64))),
+                    );
                 }
                 _ => {}
             }
@@ -166,12 +182,12 @@ impl Reader {
                 .extend(found.into_iter().map(|(id, _)| (id, None)));
             return;
         }
-        if words > 0 {
-            self.push(entry, ASSISTANT, Some(words), false);
+        if words.bytes.is_some() || words.missing {
+            self.push_text(entry, ASSISTANT, words);
         }
-        if calls > 0 {
+        if calls.bytes.is_some() || calls.missing {
             let part = self.history.parts.len();
-            self.push(entry, TOOL_CALLS, Some(calls), false);
+            self.push_text(entry, TOOL_CALLS, calls);
             self.calls.extend(
                 found
                     .into_iter()
@@ -198,14 +214,27 @@ impl Reader {
                 self.push_text(entry, tool(id(msg, "toolName").as_deref()), content);
             }
             Some("user") => self.push_text(entry, USER, text(msg, "content")),
-            Some("bashExecution" | "pythonExecution") if !hidden(msg) => {
-                let bytes = ["command", "code", "output"].map(|field| length(msg, field));
-                self.push(entry, USER, Some(bytes.iter().sum()), false);
+            Some(role @ ("bashExecution" | "pythonExecution")) if !hidden(msg) => {
+                let mut content = Text::default();
+                let input = if role == "bashExecution" {
+                    "command"
+                } else {
+                    "code"
+                };
+                for field in [input, "output"] {
+                    content.add(get::<String>(msg, field).as_deref());
+                }
+                content.images =
+                    get::<Vec<&RawValue>>(msg, "images").is_some_and(|v| !v.is_empty());
+                self.push_text(entry, USER, content);
             }
             Some("fileMention") => {
-                let files: Vec<Object> = get(msg, "files").unwrap_or_default();
-                let bytes = files.iter().map(|file| length(file, "content")).sum();
-                self.push(entry, USER, Some(bytes), false);
+                let mut content = Text::default();
+                for file in get::<Vec<Object>>(msg, "files").unwrap_or_default() {
+                    content.add(get::<String>(&file, "content").as_deref());
+                    content.images |= truthy(&file, "image");
+                }
+                self.push_text(entry, USER, content);
             }
             Some("developer" | "custom" | "hookMessage") if !hidden(msg) => {
                 self.push_text(entry, INJECTED, text(msg, "content"));
@@ -217,7 +246,10 @@ impl Reader {
     fn compaction(&mut self, entry: &Entry, record: &Object) -> Action {
         let preserved: Object = get(record, "preserveData").unwrap_or_default();
         let remote: Object = get(&preserved, "openaiRemoteCompaction").unwrap_or_default();
-        let replacement: Option<Vec<Object>> = get(&remote, "replacementHistory");
+        let provider = id(&remote, "provider");
+        let replacement: Option<Vec<Object>> = provider
+            .as_ref()
+            .and_then(|_| get(&remote, "replacementHistory"));
         let target = |field| id(record, field).and_then(|id| self.ids.get(&id).copied());
         let first = id(record, "firstKeptEntryId");
         // These two forms already carry the kept turns inside the replacement.
@@ -226,17 +258,25 @@ impl Reader {
         } else {
             target("firstKeptEntryId").map_or(Keep::Nothing, Keep::From)
         };
-        let reader = replacement.as_ref().and_then(|_| id(&remote, "provider"));
+        let reader = replacement.as_ref().and(provider);
+        let mut images = false;
         if let Some(items) = replacement {
             // The provider's own summary is encrypted. Only the kept messages have a size.
-            let bytes = items.iter().filter_map(|i| text(i, "content").bytes).sum();
-            self.push(entry, SUMMARY, Some(bytes), true);
+            let mut bytes = Some(0);
+            for item in items {
+                let kept = text(&item, "content");
+                images |= kept.images;
+                bytes = bytes
+                    .filter(|_| !kept.missing)
+                    .map(|n| n + kept.bytes.unwrap_or(0));
+            }
+            self.push(entry, SUMMARY, bytes, true);
         } else {
-            self.push(entry, SUMMARY, text(record, "summary").bytes, false);
+            self.push_text(entry, SUMMARY, text(record, "summary"));
         }
         let frames = get::<Object>(&preserved, "snapcompact")
             .and_then(|archive| get::<Vec<&RawValue>>(&archive, "frames"));
-        if frames.is_some_and(|frames| !frames.is_empty()) {
+        if images || frames.is_some_and(|frames| !frames.is_empty()) {
             self.push(entry, IMAGES, None, false);
         }
         Action::Compact { keep, reader }
@@ -248,52 +288,62 @@ impl Reader {
         let ops: Vec<Object> = get(&delta, "ops").unwrap_or_default();
         let mut edits = Vec::new();
         for op in &ops {
-            let kind = id(op, "kind").unwrap_or_default();
-            let Some(&node) = id(op, "entryId").and_then(|id| self.ids.get(&id)) else {
+            if self.edit(op, &mut edits).is_none() {
                 self.history.unsupported_edits += 1;
-                continue;
-            };
-            let find = |wanted: &dyn Fn(Source) -> bool| {
-                self.history.nodes[node]
-                    .parts
-                    .clone()
-                    .find(|part| wanted(self.history.parts[*part].source))
-            };
-            let written = find(&|s| ![TOOL_CALLS, REASONING, IMAGES].contains(&s));
-            let replacement = length(op, "replacement");
-            let edit = match kind.as_str() {
-                "thinking" => find(&|s| s == REASONING).map(|part| (part, Change::Remove)),
-                "images" => find(&|s| s == IMAGES).map(|part| (part, Change::Remove)),
-                "suppressNote" => written.map(|part| (part, Change::Remove)),
-                "prune" => written.map(|part| (part, Change::Set(length(op, "notice")))),
-                "toolResult" => written.map(|part| (part, Change::Set(replacement))),
-                "toolExchange" => {
-                    // The call keeps its name and loses its arguments.
-                    let call = id(op, "toolCallId").and_then(|id| self.calls.get(&id));
-                    if let Some(Some((part, arguments))) = call {
-                        let removed = *arguments;
-                        edits.push((*part, Change::Splice { removed, added: 2 }));
-                    }
-                    written.map(|part| (part, Change::Set(replacement)))
-                }
-                "block" | "prose" => {
-                    let at = |field| get::<u64>(op, field);
-                    let removed = at("end").zip(at("start"));
-                    removed.zip(written).map(|((end, start), part)| {
-                        // Offsets count UTF-16 units, so this is exact for ASCII only.
-                        let removed = end.saturating_sub(start);
-                        let added = replacement;
-                        (part, Change::Splice { removed, added })
-                    })
-                }
-                _ => {
-                    self.history.unsupported_edits += 1;
-                    None
-                }
-            };
-            edits.extend(edit);
+            }
         }
         edits
+    }
+
+    fn edit(&mut self, op: &Object, edits: &mut Vec<(usize, Change)>) -> Option<()> {
+        let node = &self.history.nodes[*self.ids.get(&id(op, "entryId")?)?];
+        let kind = id(op, "kind")?;
+        let find = |wanted: fn(Source) -> bool| {
+            node.parts
+                .clone()
+                .find(|p| wanted(self.history.parts[*p].source))
+        };
+        let (part, change) = match kind.as_str() {
+            "thinking" => (find(|s| s == REASONING)?, Change::Remove),
+            "images" if !matches!(node.action, Action::Compact { .. }) => {
+                (find(|s| s == IMAGES)?, Change::Remove)
+            }
+            "suppressNote" => (find(|s| s == INJECTED)?, Change::Remove),
+            "prune" | "toolResult" | "toolExchange" => {
+                let part = find(|s| s.tool.is_some())?;
+                let text: String = match kind.as_str() {
+                    "prune" => get(op, "notice")?,
+                    _ => get(op, "replacement")?,
+                };
+                let bytes = if kind == "toolExchange" {
+                    let tool = get::<String>(op, "toolName")?;
+                    let &(call, removed) = self.calls.get(&id(op, "toolCallId")?)?.as_ref()?;
+                    edits.push((call, Change::Splice { removed, added: 2 }));
+                    collapsed_bytes(&tool, &text)
+                } else {
+                    text.len() as u64
+                };
+                if kind != "toolResult"
+                    && let Some(image) = find(|s| s == IMAGES)
+                {
+                    edits.push((image, Change::Remove));
+                }
+                self.history.parts[part].partial |= text.ends_with(CLIPPED);
+                (part, Change::Set(bytes))
+            }
+            "block" | "prose" => {
+                let part = find(|s| ![TOOL_CALLS, REASONING, IMAGES, SUMMARY].contains(&s))?;
+                // Offsets count UTF-16 units, so this is exact for ASCII only.
+                let removed = get::<u64>(op, "end")?.saturating_sub(get(op, "start")?);
+                let text = get::<String>(op, "replacement")?;
+                self.history.parts[part].partial |= text.ends_with(CLIPPED);
+                let added = text.len() as u64;
+                (part, Change::Splice { removed, added })
+            }
+            _ => return None,
+        };
+        edits.push((part, change));
+        Some(())
     }
 
     fn add(&mut self, line: usize, kind: &str, record: &Object, inherited: bool) {
@@ -322,11 +372,17 @@ impl Reader {
                 self.message(&entry, &msg);
             }
             "custom_message" if !hidden(record) => {
+                if id(record, "customType").as_deref() == Some("rewind-report")
+                    && let Some(previous) = parent.map(|p| &self.history.nodes[p])
+                    && matches!(previous.action, Action::None)
+                    && let Some(part) = previous.parts.clone().next()
+                    && self.history.parts[part].source == SUMMARY
+                {
+                    action = Action::Edit(vec![(part, Change::Remove)]);
+                }
                 self.push_text(&entry, INJECTED, text(record, "content"));
             }
-            "branch_summary" => {
-                self.push(&entry, SUMMARY, text(record, "summary").bytes, false);
-            }
+            "branch_summary" => self.push_text(&entry, SUMMARY, text(record, "summary")),
             "compaction" => action = self.compaction(&entry, record),
             "reset_boundary" => action = Action::Clear,
             "custom" if id(record, "customType").as_deref() == Some("shake-delta-v1") => {
@@ -368,7 +424,7 @@ fn request(record: &Object, msg: &Object, key: Option<Key>, inherited: bool) -> 
 }
 
 /// None when the journal is unsupported, as for `read_session`.
-pub(crate) fn read_history(path: &Path) -> io::Result<Option<History>> {
+pub(super) fn read_history(path: &Path) -> io::Result<Option<History>> {
     let mut reader = Reader::default();
     let journal = visit(path, |line, kind, entry, inherited| {
         reader.add(line, kind, entry, inherited);

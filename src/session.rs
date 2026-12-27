@@ -2,11 +2,25 @@
 //!
 //! Shared code reads these types and never a harness's own names or file format.
 
+use std::collections::HashSet;
+
 /// Identity or comparison digest. The original text does not survive in it.
 pub(crate) type Key = [u8; 32];
 
-/// Input, output, cache read, cache write and total. None when not recorded.
-pub(crate) type Tokens = [Option<u64>; 5];
+/// One request, never cumulative. None means the counter was not recorded.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Tokens {
+    /// Input excluding tokens read from or written to cache.
+    pub uncached_input: Option<u64>,
+    /// Generated tokens, including reasoning.
+    pub output: Option<u64>,
+    /// Input served from cache.
+    pub cache_read: Option<u64>,
+    /// Input written to cache.
+    pub cache_write: Option<u64>,
+    /// Reported total, not a sum reconstructed from the other fields.
+    pub total: Option<u64>,
+}
 
 /// What a tool does, whatever the harness calls it.
 #[derive(Clone, Copy, PartialEq)]
@@ -52,29 +66,55 @@ pub(crate) enum Event {
 }
 
 pub(crate) struct Request {
-    pub time: Option<i64>,
     /// None for a main request. Otherwise a name from the adapter's fixed list,
     /// never text from the trace.
     pub purpose: Option<&'static str>,
-    /// Input, cache read and cache write tokens. None when not measured.
+    /// Context tokens measured by the adapter. None when not measured.
     pub context: Option<u64>,
     pub cost: Option<f64>,
     /// Kept only when grouping by model.
     pub model: Option<String>,
 }
 
+pub(crate) struct Record {
+    pub key: Option<Key>,
+    pub line: usize,
+    pub time: Option<i64>,
+    pub event: Event,
+    pub request: Option<Request>,
+    pub malformed: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
-    /// Selected events with their line in the source file.
-    pub events: Vec<(usize, Event)>,
-    pub requests: Vec<Request>,
-    /// Times of compactions. They are not activity on their own.
-    pub compactions: Vec<Option<i64>>,
+    pub records: Vec<Record>,
+    /// Identity and time of selected compactions. They are not activity on their own.
+    pub compactions: Vec<(Option<Key>, Option<i64>)>,
     pub has_activity: bool,
     pub parent: bool,
     pub malformed: usize,
     pub oversized: usize,
     pub inherited: usize,
-    pub copied: usize,
     pub undated: usize,
+}
+
+impl Session {
+    /// Merge an accepted file in discovery order. Only earlier files own copies.
+    pub fn merge(&mut self, seen: &mut HashSet<Key>) -> usize {
+        let before = self.records.len();
+        self.records.retain(|record| {
+            if record.key.is_some_and(|key| seen.contains(&key)) {
+                return false;
+            }
+            self.malformed += record.malformed;
+            self.undated += usize::from(record.time.is_none());
+            true
+        });
+        self.compactions
+            .retain(|(key, _)| !key.is_some_and(|key| seen.contains(&key)));
+        // Repeated identities within this file all count.
+        seen.extend(self.records.iter().filter_map(|record| record.key));
+        seen.extend(self.compactions.iter().filter_map(|(key, _)| *key));
+        before - self.records.len()
+    }
 }

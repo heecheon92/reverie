@@ -216,6 +216,48 @@ fn week_and_model_together_separate_a_change_in_model_mix() {
 }
 
 #[test]
+fn compactions_survive_without_message_activity_and_count_once_across_copies() {
+    let event = json!({"type":"compaction", "id":"c", "timestamp":NOW});
+    let earlier = [
+        main_request("2026-02-01T00:00:00Z", "m", usage(1, 0, 0, 1.0)),
+        event.clone(),
+    ];
+    let later = [event, side_request("title", usage(1, 0, 0, 1.0))];
+    for exclude in [vec![], vec!["0.jsonl".into()], vec!["1.jsonl".into()]] {
+        let r = run(
+            &[&earlier, &later],
+            ReflectOptions {
+                exclude,
+                last: Some("7d".into()),
+                group_by: vec![GroupBy::Session],
+                show_sources: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.requests.compactions, 1);
+        assert!(format_report(&r).contains("Compactions 1"));
+        let rows = r.groups.unwrap().rows;
+        let row = rows.iter().find(|row| row.compactions == Some(1)).unwrap();
+        assert_eq!(row.session.as_deref(), Some("S1"));
+        assert!(r.sources.unwrap().contains_key("S1"));
+        assert_eq!(r.summary.sessions, r.requests.side.requests);
+    }
+}
+
+#[test]
+fn large_finite_costs_stay_usable_and_overflow_does_not_restart_the_sum() {
+    let huge = side_request("title", usage(1, 0, 0, 1e308));
+    let small = side_request("title", usage(1, 0, 0, 1.0));
+    let single = run(&[std::slice::from_ref(&huge)], Default::default());
+    assert_eq!(json!(single.requests.side.recorded_cost)["sum"], 1e308);
+    assert!(format_report(&single).contains("Side cost     $"));
+    let overflow = run(&[&[huge.clone(), huge, small]], Default::default());
+    assert_eq!(overflow.requests.side.recorded_cost.sum, None);
+    assert_eq!(overflow.requests.side.recorded_cost.reported, 3);
+    assert!(format_report(&overflow).contains("Side cost     unavailable"));
+}
+
+#[test]
 fn forked_history_and_session_rows_count_each_request_once() {
     let mut shared = main_request(NOW, "large", usage(10, 0, 0, 1.0));
     shared["id"] = json!("a");

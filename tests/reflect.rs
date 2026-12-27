@@ -288,6 +288,50 @@ fn copied_entries_count_once_across_files() {
 }
 
 #[test]
+fn numeric_entry_timestamps_identify_copies_but_missing_timestamps_do_not() {
+    let records = [
+        header(),
+        json!({"type":"model_usage","id":"a","timestamp":0,"usage":{"input":10}}),
+        json!({"type":"model_usage","id":"b","usage":{"input":1}}),
+    ];
+    let (_dir, opts) = history(&[&records, &records]);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(r.diagnostics.copied_entries_skipped, 1);
+    assert_eq!(r.requests.side.requests, 3);
+    assert_eq!(r.usage.input.sum, Some(12));
+}
+
+#[test]
+fn invalid_declared_boundaries_do_not_admit_inherited_usage() {
+    // Null means that nothing was inherited.
+    for (marker, accepted) in [(json!(42), 0), (json!(""), 0), (Value::Null, 1)] {
+        let mut fork = header();
+        fork["inheritedThroughEntryId"] = marker;
+        let (_dir, opts) = history(&[&[fork, assistant(&[])]]);
+        let r = reflect(&opts).unwrap();
+        assert_eq!(r.diagnostics.rejected_files, 1 - accepted);
+        assert_eq!(r.requests.main.requests, accepted);
+    }
+}
+
+#[test]
+fn copied_activity_does_not_repeat_diagnostics() {
+    let mut malformed = assistant(&[json!({"type":"toolCall","name":"read"})]);
+    malformed["id"] = "a".into();
+    let mut undated = assistant(&[]);
+    undated["id"] = "b".into();
+    // An invalid date still supplies the timestamp string used for identity.
+    undated["timestamp"] = "unknown".into();
+    let records = [header(), malformed, undated];
+    let (_dir, opts) = history(&[&records, &records]);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(r.diagnostics.malformed, 1);
+    assert_eq!(r.diagnostics.missing_timestamp, 1);
+    assert_eq!(r.diagnostics.copied_entries_skipped, 2);
+    assert_eq!(r.scan.copied, 1);
+}
+
+#[test]
 fn bash_errors_count_orphans_but_group_only_matched_failures() {
     let mut exit = result("2", "bash", false);
     exit["message"]["details"] = json!({"exitCode":2});

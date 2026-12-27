@@ -116,12 +116,12 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub(crate) fn record(&mut self, [input, output, read, write, total]: [Option<u64>; 5]) {
-        self.input.add(input);
-        self.output.add(output);
-        self.cache_read.add(read);
-        self.cache_write.add(write);
-        self.total_tokens.add(total);
+    pub(crate) fn record(&mut self, usage: crate::session::Tokens) {
+        self.input.add(usage.uncached_input);
+        self.output.add(usage.output);
+        self.cache_read.add(usage.cache_read);
+        self.cache_write.add(usage.cache_write);
+        self.total_tokens.add(usage.total);
     }
 }
 
@@ -185,31 +185,61 @@ pub struct ContextStats {
 /// US dollars as OMP estimated them from catalog prices. Not a bill.
 #[derive(Debug, Default, Serialize)]
 pub struct CostMeasure {
+    /// Unrounded until presentation. None if missing or the sum overflowed.
+    #[serde(serialize_with = "serialize_cost")]
     pub sum: Option<f64>,
     pub reported: usize,
 }
 
 impl CostMeasure {
+    fn include(&mut self, sum: Option<f64>, reported: usize) {
+        if reported == 0 {
+            return;
+        }
+        // A missing sum with reported values means overflow, not zero.
+        let previous = if self.reported == 0 {
+            Some(0.0)
+        } else {
+            self.sum
+        };
+        self.sum = previous
+            .zip(sum)
+            .map(|(a, b)| a + b)
+            .filter(|n| n.is_finite());
+        self.reported += reported;
+    }
+
     pub(crate) fn add(&mut self, cost: Option<f64>) {
-        if let Some(cost) = cost {
-            *self.sum.get_or_insert(0.0) += cost;
-            self.reported += 1;
+        if cost.is_some() {
+            self.include(cost, 1);
         }
     }
 
     pub(crate) fn merge(mut self, other: &Self) -> Self {
-        if let Some(sum) = other.sum {
-            *self.sum.get_or_insert(0.0) += sum;
-            self.reported += other.reported;
-        }
+        self.include(other.sum, other.reported);
         self
     }
 
-    /// Hide floating point noise below a millionth of a dollar.
-    pub(crate) fn rounded(mut self) -> Self {
-        self.sum = self.sum.map(|n| (n * 1e6).round() / 1e6);
-        self
+    pub(crate) fn rounded_sum(&self) -> Option<f64> {
+        self.sum.map(round_cost)
     }
+}
+
+// Use the same precision in both reports, only after combining component costs.
+fn round_cost(n: f64) -> f64 {
+    let scaled = n * 1e6;
+    if scaled.is_finite() {
+        scaled.round() / 1e6
+    } else {
+        n
+    }
+}
+
+fn serialize_cost<S: serde::Serializer>(
+    sum: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    sum.map(round_cost).serialize(serializer)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

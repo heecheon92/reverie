@@ -104,7 +104,7 @@ fn dollars(amount: f64, decimals: usize) -> String {
 }
 
 fn cost(measure: &CostMeasure, requests: usize) -> String {
-    match measure.sum {
+    match measure.rounded_sum() {
         None => "unavailable".into(),
         Some(sum) if measure.reported == requests => dollars(sum, 2),
         Some(sum) => format!(
@@ -263,16 +263,14 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
         }
         cells.push(row.compactions.map_or_else(dash, number));
         let main = &row.main.recorded_cost;
-        cells.push(main.sum.map_or_else(dash, |sum| dollars(sum, 2)));
-        cells.push(
-            main.sum
-                .map_or_else(dash, |sum| dollars(sum / main.reported as f64, 3)),
-        );
+        let amount = main.rounded_sum();
+        cells.push(amount.map_or_else(dash, |sum| dollars(sum, 2)));
+        cells.push(amount.map_or_else(dash, |sum| dollars(sum / main.reported as f64, 3)));
         cells.push(number(row.side.requests));
         cells.push(
             row.side
                 .recorded_cost
-                .sum
+                .rounded_sum()
                 .map_or_else(dash, |sum| dollars(sum, 2)),
         );
         if let (Some(subagents), Some(total)) = (&row.subagents, &row.total_cost) {
@@ -281,7 +279,9 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
                 .merge(&own.recorded_cost)
                 .merge(&side.recorded_cost);
             cells.push(number(own.requests + side.requests));
-            cells.extend([&spent, total].map(|c| c.sum.map_or_else(dash, |sum| dollars(sum, 2))));
+            cells.extend(
+                [&spent, total].map(|c| c.rounded_sum().map_or_else(dash, |sum| dollars(sum, 2))),
+            );
         }
         table.push(cells);
     }
@@ -344,9 +344,16 @@ pub fn format_report(report: &Report) -> String {
             s.sessions, scan.files, scan.excluded
         ),
     ];
-    if s.sessions == 0 {
+    let has_records = s.sessions > 0
+        || report.requests.compactions > 0
+        || report
+            .requests
+            .subagents
+            .as_ref()
+            .is_some_and(|a| a.sessions > 0);
+    if !has_records {
         lines.push("No matching session activity. Check the source and time window.".into());
-    } else {
+    } else if s.sessions > 0 {
         lines.extend([
             format!(
                 "Tool calls {} · Results {} · Matched pairs {}",
@@ -396,8 +403,7 @@ pub fn format_report(report: &Report) -> String {
             lines.push(format!("  {label:<12} {value}"));
         }
     }
-    let subagents = report.requests.subagents.as_ref();
-    if s.sessions > 0 || subagents.is_some_and(|a| a.sessions > 0) {
+    if has_records {
         lines.extend(request_lines(&report.requests));
         if let Some(groups) = &report.groups {
             lines.extend(group_lines(groups, report.requests.context_threshold));

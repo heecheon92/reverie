@@ -83,6 +83,40 @@ fn dollars(cost: &CostMeasure) -> (f64, usize) {
 }
 
 #[test]
+fn archived_parents_and_change_journals_do_not_promote_their_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "live.jsonl", &[side("live", 1.0)]);
+    write(root, "archived/Worker.jsonl", &[side("child", 2.0)]);
+    write(root, "live/changes/Stray.jsonl", &[side("stray", 4.0)]);
+    fs::write(root.join("archived.jsonl.gz"), "not read").unwrap();
+    fs::write(root.join("live/changes.jsonl.gz"), "not read").unwrap();
+    let r = run(root, Default::default());
+    assert_eq!(r.scan.files, 1);
+    assert_eq!(dollars(&r.requests.side.recorded_cost), (1.0, 1));
+    assert!(r.subagent_scan.is_none());
+}
+
+#[test]
+fn totals_round_after_combining_main_and_subagent_costs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "a.jsonl", &[side("m", 0.0024996)]);
+    write(root, "a/Helper.jsonl", &[side("c", 0.0024996)]);
+    let r = run(
+        root,
+        ReflectOptions {
+            group_by: vec![GroupBy::Session],
+            ..Default::default()
+        },
+    );
+    let data = json!(r);
+    assert_eq!(data["requests"]["totalCost"]["sum"], 0.004999);
+    assert_eq!(data["groups"]["rows"][0]["totalCost"]["sum"], 0.004999);
+    assert!(format_report(&r).contains("Total cost      $0.00"));
+}
+
+#[test]
 fn nested_subagents_count_once_and_leave_main_numbers_alone() {
     let tree = tree();
     let week = || ReflectOptions {

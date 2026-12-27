@@ -1,7 +1,8 @@
 //! Context and cost per recorded model request. docs/observe.md defines the terms.
 use crate::{
     ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests,
-    Subagents, Window, iso, session::Request,
+    Subagents, Window, iso,
+    session::{Request, Session},
 };
 use chrono::DateTime;
 use indexmap::IndexMap;
@@ -10,7 +11,7 @@ use std::{cmp::Reverse, collections::HashSet};
 /// Every selected record with the number of the session it belongs to.
 #[derive(Default)]
 pub(crate) struct Log {
-    pub requests: Vec<(usize, Request)>,
+    pub requests: Vec<(usize, Option<i64>, Request)>,
     pub compactions: Vec<(usize, Option<i64>)>,
     /// None when the selected sessions have no subagent files.
     pub subagents: Option<Vec<SubagentRequest>>,
@@ -21,6 +22,7 @@ pub(crate) struct SubagentRequest {
     pub session: usize,
     /// Tells subagents apart. Never shown.
     pub agent: usize,
+    pub time: Option<i64>,
     pub request: Request,
 }
 
@@ -48,7 +50,7 @@ fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>
         requests: count,
         measured: sizes.len(),
         context,
-        recorded_cost: cost.rounded(),
+        recorded_cost: cost,
     }
 }
 
@@ -74,12 +76,22 @@ fn total(main: &RequestStats, side: &RequestStats, subagents: &Subagents) -> Cos
         .fold(CostMeasure::default(), |sum, stats| {
             sum.merge(&stats.recorded_cost)
         })
-        .rounded()
 }
 
 impl Log {
+    pub fn add_main(&mut self, number: usize, session: &mut Session) {
+        self.requests.extend(
+            session
+                .records
+                .iter_mut()
+                .filter_map(|record| Some((number, record.time, record.request.take()?))),
+        );
+        self.compactions
+            .extend(session.compactions.iter().map(|(_, time)| (number, *time)));
+    }
+
     pub fn summarize(&self, threshold: Option<u64>) -> Requests {
-        let all = || self.requests.iter().map(|(_, r)| r);
+        let all = || self.requests.iter().map(|(_, _, r)| r);
         let mut purposes: IndexMap<&'static str, Vec<&Request>> = IndexMap::new();
         for request in all() {
             if let Some(purpose) = request.purpose {
@@ -150,9 +162,9 @@ impl Log {
         let models = has(GroupBy::Model);
         let mut groups: IndexMap<Key, Members> = IndexMap::new();
         let mut ungrouped = 0;
-        for (session, request) in &self.requests {
+        for (session, time, request) in &self.requests {
             let model = models.then(|| request.model.as_deref().unwrap_or("unknown"));
-            let Some(key) = key(*session, request.time, model) else {
+            let Some(key) = key(*session, *time, model) else {
                 ungrouped += 1;
                 continue;
             };
@@ -166,7 +178,7 @@ impl Log {
         for entry in self.subagents.iter().flatten() {
             let request = &entry.request;
             let model = models.then(|| request.model.as_deref().unwrap_or("unknown"));
-            match key(entry.session, request.time, model) {
+            match key(entry.session, entry.time, model) {
                 Some(key) => groups.entry(key).or_default().subagents.push(entry),
                 None => ungrouped += 1,
             }
