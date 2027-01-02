@@ -1,8 +1,8 @@
 pub(crate) mod exposure;
 
 use crate::{
-    CostMeasure, Finding, Group, Groups, Harness, Pair, Report, RequestStats, Requests,
-    SubagentScan,
+    CostMeasure, Finding, FirstEdit, Group, Groups, Harness, Pair, Period, Report, RequestStats,
+    Requests, SubagentScan, Typical,
 };
 use std::cmp::Reverse;
 use std::fmt::{Display, Write};
@@ -196,6 +196,28 @@ fn context_line(stats: &RequestStats) -> String {
     line
 }
 
+fn first_edit_lines(edit: &FirstEdit) -> Vec<String> {
+    let mut lines = vec![format!(
+        "  First edit    Made by {} of {} that began here",
+        number(edit.edited),
+        number(edit.started)
+    )];
+    for (label, typical) in [
+        ("Calls before it", &edit.calls),
+        ("Reads and searches", &edit.lookups),
+        ("Context at it", &edit.context),
+    ] {
+        if let Some(t) = typical {
+            lines.push(format!(
+                "    {label:<18}  P50 {} · P90 {}",
+                number(t.p50),
+                number(t.p90)
+            ));
+        }
+    }
+    lines
+}
+
 fn request_lines(r: &Requests) -> Vec<String> {
     let mut lines = vec![
         String::new(),
@@ -268,6 +290,9 @@ fn request_lines(r: &Requests) -> Vec<String> {
             let spent = cost(&side.recorded_cost, side.requests);
             lines.push(format!("  Side cost     {spent}"));
         }
+        if let Some(edit) = &subagents.first_edit {
+            lines.extend(first_edit_lines(edit));
+        }
         let all = r.main.requests + r.side.requests + own.requests + side.requests;
         lines.push(format!(
             "Total cost      {} · main, side and subagents",
@@ -287,6 +312,10 @@ fn request_lines(r: &Requests) -> Vec<String> {
 
 fn group_label(row: &Group) -> String {
     let mut parts = Vec::new();
+    parts.extend(row.period.map(|period| match period {
+        Period::Before => "Before".into(),
+        Period::After => "After".into(),
+    }));
     if let Some(week) = &row.week {
         parts.push(format!("{} to {}", &week.from[..10], &week.to[..10]));
     }
@@ -354,10 +383,9 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
         }
         table.push(cells);
     }
-    let mut lines = vec![
-        String::new(),
-        "Request groups · percentiles use measured main requests".into(),
-    ];
+    let mut lines = vec![String::new()];
+    lines.extend(groups.split_at.iter().map(|at| format!("Split at {at}")));
+    lines.push("Request groups · percentiles use measured main requests".into());
     lines.extend(aligned(&table));
     if groups.rows.len() > SHOWN {
         lines.push(format!("  + {} more in --json", groups.rows.len() - SHOWN));
@@ -367,6 +395,54 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
             "  {} records without a usable date left out",
             number(groups.ungrouped)
         ));
+    }
+    lines.extend(first_edit_groups(groups, SHOWN));
+    lines
+}
+
+fn first_edit_groups(groups: &Groups, shown: usize) -> Vec<String> {
+    let rows: Vec<_> = groups
+        .rows
+        .iter()
+        .filter_map(|row| Some((row, row.subagents.as_ref()?.first_edit.as_ref()?)))
+        .collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let mut table = vec![
+        [
+            "Group",
+            "Began",
+            "Edited",
+            "Calls P50",
+            "P90",
+            "Lookups P50",
+            "P90",
+            "Context P50",
+            "P90",
+        ]
+        .map(Into::into)
+        .to_vec(),
+    ];
+    for (row, edit) in rows.iter().take(shown) {
+        let mut cells = vec![group_label(row), number(edit.started), number(edit.edited)];
+        for typical in [&edit.calls, &edit.lookups, &edit.context] {
+            let show = |value: fn(&Typical) -> u64| {
+                typical
+                    .as_ref()
+                    .map_or_else(|| "–".into(), |t| number(value(t)))
+            };
+            cells.extend([show(|t| t.p50), show(|t| t.p90)]);
+        }
+        table.push(cells);
+    }
+    let mut lines = vec![
+        String::new(),
+        "Before the first edit · subagents, by when they began".into(),
+    ];
+    lines.extend(aligned(&table));
+    if rows.len() > shown {
+        lines.push(format!("  + {} more in --json", rows.len() - shown));
     }
     lines
 }

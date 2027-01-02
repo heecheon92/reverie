@@ -166,4 +166,5 @@ The shell tools are `exec_command`, `write_stdin`, `shell_command` and `shell`. 
 - The text of a command result comes from the English strings in the source. If they change, those results become unknown outcomes.
 - An unknown record type is skipped without a count, so a renamed record lowers the numbers silently.
 - Sessions that Codex or the user deleted leave no sign, except for subagents counted as unattached.
+- [First edit](observe.md#first-edit), what subagents did before their first edit, is not reported. Codex often edits inside scripts, and those edits are not recognized yet.
 - [`reverie exposure`](exposure.md) does not read Codex sessions. Its replay would need the rules by which Codex rebuilds context after a compaction. They were not read from the source for this adapter.

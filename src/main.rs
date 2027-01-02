@@ -1,3 +1,4 @@
+use chrono::{DateTime, NaiveDate, NaiveTime};
 use reverie::{
     ExposureOptions, GroupBy, Harness, ReflectOptions, exposure, format_exposure, format_report,
     reflect,
@@ -26,6 +27,8 @@ For reflect only
   --context-threshold N   Also count requests above N context tokens
   --group-by LIST         Request statistics by week, session, model or a
                           combination such as week,model. Shows model names
+  --split-at WHEN         Also split request statistics into before and after a date
+                          (from 00:00 UTC) or a time such as 2026-03-02T09:00:00+09:00
 
 Reads local files only. No model calls, telemetry or configuration changes.";
 
@@ -57,6 +60,13 @@ fn dimensions(raw: &str) -> Option<Vec<GroupBy>> {
             _ => None,
         })
         .collect()
+}
+
+fn instant(raw: &str) -> Option<i64> {
+    if let Ok(date) = raw.parse::<NaiveDate>() {
+        return Some(date.and_time(NaiveTime::MIN).and_utc().timestamp_millis());
+    }
+    Some(DateTime::parse_from_rfc3339(raw).ok()?.timestamp_millis())
 }
 
 fn parse(args: &[String]) -> Result<Option<(Command, bool)>, &'static str> {
@@ -108,6 +118,11 @@ fn parse(args: &[String]) -> Result<Option<(Command, bool)>, &'static str> {
             "--group-by" if reflect => {
                 options.group_by = dimensions(value()?)
                     .ok_or("--group-by accepts week, session and model, separated by commas.")?;
+            }
+            "--split-at" if reflect => {
+                options.split_at_ms = Some(instant(value()?).ok_or(
+                    "--split-at requires a date such as 2026-03-02 or a time with its offset.",
+                )?);
             }
             "--json" | "--help" | "--show-sources" if inline.is_none() => {}
             _ => return Err(INVALID),

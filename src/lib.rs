@@ -58,6 +58,9 @@ pub struct ReflectOptions {
     /// Dimensions for request statistics. Combine them to compare like with like.
     /// Grouping by model opts in to recorded provider and model names.
     pub group_by: Vec<GroupBy>,
+    /// An instant in epoch milliseconds, such as a change to the setup. Request
+    /// statistics are then also split into before and after it.
+    pub split_at_ms: Option<i64>,
     /// Opt in to private, relative source filenames.
     pub show_sources: bool,
 }
@@ -73,6 +76,7 @@ impl Default for ReflectOptions {
             large_output_bytes: 16_384,
             context_threshold: None,
             group_by: Vec::new(),
+            split_at_ms: None,
             show_sources: false,
         }
     }
@@ -274,6 +278,7 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
             scan.oversized += read.oversized;
             scan.missing_timestamp += read.undated;
             let session = top + 1;
+            log.starts.extend(read.start.take().map(|s| (session, s)));
             let mut active = false;
             for record in read.records {
                 let Some(mut request) = record.request else {
@@ -316,8 +321,9 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
         }
     }
     report.requests = log.summarize(options.context_threshold);
-    if !by.is_empty() {
-        report.groups = Some(log.group(by, options.context_threshold, since, end)?);
+    let split = options.split_at_ms;
+    if !by.is_empty() || split.is_some() {
+        report.groups = Some(log.group(by, split, options.context_threshold, since, end)?);
     }
     for f in &report.findings {
         report.suggestions.insert(f.kind(), f.suggestion());

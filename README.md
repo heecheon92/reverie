@@ -39,12 +39,13 @@ reverie reflect --sessions /path/to/session.jsonl
 reverie reflect --last 7d
 reverie reflect --sessions /path/to/project-directory --json
 reverie reflect --last 28d --group-by week,model --context-threshold 200000
+reverie reflect --last 28d --split-at 2026-03-02 --group-by model
 reverie exposure --sessions /path/to/session.jsonl
 reverie exposure --last 7d --json
 reverie --help
 ```
 
-Both commands accept the first five options. The other four belong to `reflect`. `exposure` rejects them, except `--harness omp`.
+Both commands accept the first five options. The other five belong to `reflect`. `exposure` rejects them, except `--harness omp`.
 
 | Option | Effect |
 | --- | --- |
@@ -57,10 +58,13 @@ Both commands accept the first five options. The other four belong to `reflect`.
 | `--large-output-bytes N` | `reflect` only. Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
 | `--context-threshold N` | `reflect` only. Also count requests whose context is above N tokens. There is no default, because a useful limit depends on the model and setup. |
 | `--group-by LIST` | `reflect` only. Add request statistics by `week`, `session` or `model`. Join them with commas to combine, as in `week,model`. Grouping by model shows the recorded provider and model names. |
+| `--split-at WHEN` | `reflect` only. Also split request statistics into before and after a change. A date such as `2026-03-02` means 00:00 UTC. A time needs its offset, as in `2026-03-02T09:00:00+09:00`. Works alone or with `--group-by`. |
 
 **Read exposure as presence.** `reverie exposure` replays each session and adds up, for every stored piece of content, its size in each request that carried it. A small result that stayed for hundreds of requests can rank above a large one that soon left. A high number is a place to look, not proof of waste. [Context exposure](docs/exposure.md) defines the unit, the built-in check and what the estimate leaves out.
 
 **Compare like with like.** The report separates the main agent's requests from side requests such as titles, recaps and compaction. Models differ in price and context size, so use `--group-by week,model` when comparing costs across weeks. Costs are OMP's estimates from catalog prices, not your bill. [Request statistics](docs/observe.md#request-statistics) defines every number.
+
+**Compare before and after a change.** Weeks count back from the end of the report, so they rarely line up with the day you changed something. `--split-at` puts the boundary where the change was. For OMP the report also shows what subagents did [before their first edit](docs/observe.md#first-edit), a hint at how easily a new agent finds its way in the project.
 
 **Watch the total when work moves to subagents.** Their requests have their own section and never enter the main numbers. A cheaper main session can hide a higher total, so check the total cost too. [Subagents](docs/observe.md#subagents) explains what is counted.
 

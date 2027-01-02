@@ -142,6 +142,24 @@ pub(crate) struct Action {
     pub missing: Vec<Key>,
 }
 
+/// How a subagent began, read from its whole file and not only the window. Calls after
+/// its first edit are not counted.
+#[derive(Default)]
+pub(crate) struct Start {
+    /// Of its first message, which is a copy if it began with the history of another.
+    pub key: Option<Key>,
+    pub time: Option<i64>,
+    pub requested: bool,
+    /// Of its first request. Kept only when grouping by model.
+    pub model: Option<String>,
+    pub calls: u64,
+    /// Calls that read or searched, a part of `calls`.
+    pub lookups: u64,
+    pub edited: bool,
+    /// Context tokens of the request that made the first edit.
+    pub context: Option<u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub records: Vec<Record>,
@@ -165,6 +183,9 @@ pub(crate) struct Session {
     pub undated: usize,
     /// Selected actions inside scripts, apart from the records.
     pub actions: Vec<Action>,
+    /// None for a main session, for one that began outside the window or with the history
+    /// of another, and for a harness whose edits are not recognized.
+    pub start: Option<Start>,
 }
 
 impl Session {
@@ -189,6 +210,8 @@ impl Session {
             .retain(|c| !c.key.is_some_and(|key| seen.contains(&key)));
         self.actions
             .retain(|a| !a.key.is_some_and(|key| seen.contains(&key)));
+        self.start
+            .take_if(|s| s.key.is_some_and(|key| seen.contains(&key)));
         // Repeated identities within this file all count.
         seen.extend(self.records.iter().filter_map(|record| record.key));
         seen.extend(self.compactions.iter().filter_map(|c| c.key));

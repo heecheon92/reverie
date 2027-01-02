@@ -101,6 +101,14 @@ fn invalid_arguments_stay_private() {
         &["reflect", "--group-by", "private", "--sessions", DEMO],
         &["reflect", "--group-by", "week,", "--sessions", DEMO],
         &["reflect", "--group-by", "week,week", "--sessions", DEMO],
+        &["reflect", "--split-at", "2026-02-30", "--sessions", DEMO],
+        &[
+            "reflect",
+            "--split-at=2026-03-02T09:00:00",
+            "--sessions",
+            DEMO,
+        ],
+        &["exposure", "--split-at", "2026-03-02", "--sessions", DEMO],
         &["exposure", "--group-by", "week", "--sessions", DEMO],
         &["exposure", "--large-output-bytes=1", "--sessions", DEMO],
         &["exposure", "--last", "1w", "--sessions", DEMO],
@@ -203,6 +211,19 @@ fn request_options_reach_both_formats() {
         report["groups"]["rows"][0]["main"]["context"]["overThreshold"],
         1
     );
+}
+
+#[test]
+fn a_split_accepts_a_date_or_a_time_with_its_offset() {
+    for (raw, at) in [
+        ("2026-03-02", "2026-03-02T00:00:00.000Z"),
+        ("2026-03-02T09:30:00+09:00", "2026-03-02T00:30:00.000Z"),
+    ] {
+        let args = ["reflect", "--json", "--sessions", DEMO, "--split-at", raw];
+        let report: Value = serde_json::from_str(&cli(&args, 0)).unwrap();
+        assert_eq!(report["groups"]["splitAt"], at);
+        assert_eq!(report["groups"]["by"], serde_json::json!([]));
+    }
 }
 
 #[cfg(unix)]

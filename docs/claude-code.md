@@ -114,4 +114,5 @@ Only `Read` and `Bash` are classified. A result does not name its tool, so Rever
 - ccusage also reads `~/.config/claude/projects` and several comma-separated paths in `CLAUDE_CONFIG_DIR`. Reverie reads one root. Use `--sessions` for another.
 - Transcripts removed by retention leave no sign.
 - The text of a failed or timed-out command comes from the English strings in 2.1.100. If they change, those results become unknown outcomes.
+- [First edit](observe.md#first-edit), what subagents did before their first edit, is not reported. Claude Code often edits inside scripts, and those edits are not recognized yet.
 - [`reverie exposure`](exposure.md) does not read Claude Code sessions. Its replay needs the rules by which a harness rebuilds context, and Claude Code does not document them.

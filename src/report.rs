@@ -191,6 +191,33 @@ pub struct Subagents {
     /// Assistant messages in their own conversations.
     pub conversation: RequestStats,
     pub side: RequestStats,
+    /// None when no selected subagent has a known start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_edit: Option<FirstEdit>,
+}
+
+/// What subagents did before their first edit of a file. Each began without the history
+/// of another session.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstEdit {
+    /// Subagents that began in the window, including those that never edited.
+    pub started: usize,
+    /// The ones that edited, which the numbers below describe.
+    pub edited: usize,
+    pub calls: Option<Typical>,
+    /// Calls that read or searched, a part of `calls`.
+    pub lookups: Option<Typical>,
+    /// Context tokens of the request that made the edit.
+    pub context: Option<Typical>,
+}
+
+/// Nearest-rank percentiles, so each one is an observed value.
+#[derive(Debug, Serialize)]
+pub struct Typical {
+    pub measured: usize,
+    pub p50: u64,
+    pub p90: u64,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -288,17 +315,31 @@ pub enum GroupBy {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Groups {
     pub by: Vec<GroupBy>,
+    /// The instant between the two periods.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_at: Option<String>,
     /// Records without a place in the requested grouping, such as undated ones.
     pub ungrouped: usize,
     pub rows: Vec<Group>,
+}
+
+/// Which side of a chosen instant a record is on. The instant itself is after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Period {
+    Before,
+    After,
 }
 
 /// One row, with a field for each requested dimension.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub period: Option<Period>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub week: Option<Window>,
     #[serde(skip_serializing_if = "Option::is_none")]

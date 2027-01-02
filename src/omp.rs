@@ -10,7 +10,9 @@ use crate::{
     adapter::{Adapter, Discovery, Replay, Subagents},
     history::History,
     jsonl::{Line, Lines, Object, counter, get, id},
-    session::{Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
+    session::{
+        Call, Compaction, Event, Key, Outcome, Record, Request, Session, Start, Tokens, ToolKind,
+    },
     shell::missing_commands,
 };
 use chrono::DateTime;
@@ -43,9 +45,9 @@ impl Adapter for Omp {
         path: &Path,
         range: Option<&RangeInclusive<i64>>,
         models: bool,
-        _subagent: bool,
+        subagent: bool,
     ) -> io::Result<Option<Session>> {
-        read_session(path, range, models)
+        read_session(path, range, models, subagent)
     }
 }
 
@@ -111,6 +113,73 @@ fn tool_kind(name: &str) -> ToolKind {
         "read" => ToolKind::ReadFile,
         "bash" => ToolKind::Shell,
         _ => ToolKind::Other,
+    }
+}
+
+/// The tool looks something up in the project or elsewhere. A shell command can do so too
+/// and is not recognized.
+fn is_lookup(name: &str) -> bool {
+    matches!(name, "read" | "grep" | "glob" | "find" | "ast_grep" | "lsp")
+}
+
+/// OMP writes messages, notes and settings with the same tools, under addresses such as
+/// `agent://`. Files in the temporary folder are mostly scratch.
+fn is_project_file(path: &str) -> bool {
+    !is_uri(path) && !path.starts_with("/tmp/") && !path.starts_with("/private/tmp/")
+}
+
+/// Whether a call edits a project file. A call without a readable target counts.
+fn is_edit(name: &str, block: &Object) -> bool {
+    if !matches!(name, "edit" | "write" | "ast_edit") {
+        return false;
+    }
+    let Some(args) = get::<Object>(block, "arguments") else {
+        return true;
+    };
+    if let Some(path) = id(&args, "path") {
+        return is_project_file(&path);
+    }
+    // Patch formats of several versions name each file on a line of its own. The oldest
+    // one names a single file first, and its mark can also begin a line of content.
+    const TARGETS: [&str; 4] = [
+        "@@:open ",
+        "*** Update File: ",
+        "*** Add File: ",
+        "*** Delete File: ",
+    ];
+    let input = id(&args, "input").unwrap_or_default();
+    let mut targets = input
+        .strip_prefix('[')
+        .and_then(|rest| rest.lines().next())
+        .into_iter()
+        .chain(
+            input
+                .lines()
+                .filter_map(|line| TARGETS.iter().find_map(|t| line.strip_prefix(t))),
+        )
+        .peekable();
+    targets.peek().is_none() || targets.any(|path| is_project_file(path.trim()))
+}
+
+/// Follow a conversation up to its first edit.
+fn track(start: &mut Start, msg: &Object) {
+    for raw in get::<Vec<&RawValue>>(msg, "content").unwrap_or_default() {
+        let Ok(block) = serde_json::from_str::<Object>(raw.get()) else {
+            continue;
+        };
+        if id(&block, "type").as_deref() != Some("toolCall") {
+            continue;
+        }
+        let Some(name) = id(&block, "name") else {
+            continue;
+        };
+        if is_edit(&name, &block) {
+            start.edited = true;
+            start.context = tokens(msg).context();
+            return;
+        }
+        start.calls += 1;
+        start.lookups += u64::from(is_lookup(&name));
     }
 }
 
@@ -410,9 +479,12 @@ fn read_session(
     path: &Path,
     range: Option<&RangeInclusive<i64>>,
     models: bool,
+    subagent: bool,
 ) -> io::Result<Option<Session>> {
     let mut session = Session::default();
+    let mut start: Option<Start> = None;
     let mut conversation = None;
+    let selected = |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms)));
     let journal = visit(path, |line, kind, entry, inherited| {
         let msg = get::<Object>(entry, "message").unwrap_or_default();
         // Include copied and unselected messages, which a later compaction can follow.
@@ -427,8 +499,23 @@ fn read_session(
             session.inherited += 1;
             return;
         }
-        let selected =
-            |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|ms| r.contains(&ms)));
+        if subagent && kind == "message" {
+            let start = start.get_or_insert_with(|| Start {
+                key: entry_key(entry),
+                time: timestamp(entry, &msg),
+                ..Start::default()
+            });
+            if !start.edited
+                && selected(start.time)
+                && id(&msg, "role").as_deref() == Some("assistant")
+            {
+                if models && !start.requested {
+                    start.model = model(&msg);
+                }
+                start.requested = true;
+                track(start, &msg);
+            }
+        }
         if kind == "compaction" {
             let time = timestamp(entry, &Object::new());
             if selected(time) {
@@ -486,6 +573,8 @@ fn read_session(
         session.parent = journal.parent;
         session.malformed += journal.malformed;
         session.oversized = journal.oversized;
+        // Declared history of another session is a head start.
+        session.start = start.filter(|s| session.inherited == 0 && s.requested && selected(s.time));
         session
     }))
 }

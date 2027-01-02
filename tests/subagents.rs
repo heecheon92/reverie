@@ -251,3 +251,217 @@ fn files_untouched_since_before_the_window_are_not_opened() {
     assert_eq!(total(Some("7d")), (2, 1, 5.0));
     assert_eq!(total(None), (2, 0, 7.0));
 }
+
+/// A request that calls tools in order, each with its arguments.
+fn calling(id: &str, time: &str, context: u64, calls: &[(&str, Value)]) -> Value {
+    let mut record = request(id, time, "big", context, 1.0);
+    record["message"]["content"] = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, arguments))| {
+            json!({"type":"toolCall", "id":format!("{id}-{i}"), "name":name,
+                "arguments":arguments})
+        })
+        .collect();
+    record
+}
+
+fn read() -> (&'static str, Value) {
+    ("read", json!({"path":"private/plan.md"}))
+}
+
+fn first_edit(report: &Report) -> Value {
+    json!(report)["requests"]["subagents"]["firstEdit"].clone()
+}
+
+#[test]
+fn work_before_the_first_edit_skips_messages_notes_and_scratch_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "a.jsonl", &[request("m", RECENT, "big", 100, 1.0)]);
+    let patch = |path: &str| json!({"input":format!("@@:open {path}\n@@:find\n[x]")});
+    write(
+        root,
+        "a/One.jsonl",
+        &[
+            calling(
+                "a1",
+                RECENT,
+                10,
+                &[
+                    read(),
+                    ("bash", json!({"command":"private"})),
+                    ("write", json!({"path":"agent://private", "content":"hi"})),
+                    ("write", json!({"path":"/tmp/private.py", "content":"x"})),
+                    ("edit", patch("local://private.md")),
+                    ("edit", json!({"input":"[/tmp/private.py#A1]\n[src/a.rs]"})),
+                ],
+            ),
+            // The call before the edit counts, the one after it does not.
+            calling(
+                "a2",
+                RECENT,
+                700,
+                &[
+                    ("grep", json!({"pattern":"x"})),
+                    ("edit", patch("src/private.rs")),
+                    read(),
+                ],
+            ),
+            calling("a3", RECENT, 900, &[read(), ("write", json!({"path":"b"}))]),
+        ],
+    );
+    write(
+        root,
+        "a/Two.jsonl",
+        &[calling(
+            "b1",
+            RECENT,
+            50,
+            // One of its files is scratch, the other is not.
+            &[(
+                "edit",
+                json!({"input":"*** Update File: /tmp/private\n*** Update File: src/b.rs"}),
+            )],
+        )],
+    );
+    write(
+        root,
+        "a/Reader.jsonl",
+        &[calling("c1", RECENT, 5, &[read()])],
+    );
+    let report = run(root, Default::default());
+    assert_eq!(
+        first_edit(&report),
+        json!({"started":3, "edited":2,
+            "calls":{"measured":2, "p50":0, "p90":7},
+            "lookups":{"measured":2, "p50":0, "p90":2},
+            "context":{"measured":2, "p50":50, "p90":700}})
+    );
+    let text = format_report(&report);
+    assert!(text.contains("First edit    Made by 2 of 3 that began here"));
+    assert!(text.contains("Calls before it     P50 0 · P90 7"));
+    assert!(!(text + &json!(report).to_string()).contains("private"));
+}
+
+#[test]
+fn a_subagent_with_a_head_start_has_no_first_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let edit = || ("write", json!({"path":"c"}));
+    let mut asked = request("u", RECENT, "big", 0, 0.0);
+    asked["message"] = json!({"role":"user", "content":"private"});
+    let main = calling("m", RECENT, 100, &[read()]);
+    write(root, "a.jsonl", &[asked.clone(), main.clone()]);
+    // Two copied the main conversation, one of them before it was answered. The other
+    // began before the window.
+    write(
+        root,
+        "a/Asked.jsonl",
+        &[asked, calling("s1", RECENT, 10, &[edit()])],
+    );
+    write(
+        root,
+        "a/Copy.jsonl",
+        &[main, calling("c1", RECENT, 10, &[edit()])],
+    );
+    write(
+        root,
+        "a/Early.jsonl",
+        &[
+            calling("e1", OLD, 10, &[read(), read()]),
+            calling("e2", RECENT, 20, &[edit()]),
+        ],
+    );
+    let week = run(
+        root,
+        ReflectOptions {
+            last: Some("7d".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(week.requests.subagents.as_ref().unwrap().sessions, 3);
+    assert_eq!(first_edit(&week), Value::Null);
+    let all = first_edit(&run(root, Default::default()));
+    assert_eq!(
+        (&all["started"], &all["calls"]["p50"]),
+        (&json!(1), &json!(2))
+    );
+}
+
+#[test]
+fn a_split_separates_what_began_before_it_from_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let edit = || ("write", json!({"path":"c"}));
+    write(root, "a.jsonl", &[request("m", OLD, "big", 100, 1.0)]);
+    // It edits after the split and with another model, but worked with the old setup
+    // from the start.
+    let mut later = calling("o2", RECENT, 20, &[edit()]);
+    later["message"]["model"] = json!("small");
+    write(
+        root,
+        "a/Old.jsonl",
+        &[calling("o1", OLD, 10, &[read(), read()]), later],
+    );
+    write(
+        root,
+        "a/New.jsonl",
+        &[calling("n1", RECENT, 30, &[read(), edit()])],
+    );
+    let report = run(
+        root,
+        ReflectOptions {
+            split_at_ms: Some(NOW_MS - 86_400_000), // RECENT itself
+            ..Default::default()
+        },
+    );
+    let groups = json!(report.groups);
+    assert_eq!(groups["splitAt"], "2026-03-28T00:00:00.000Z");
+    let rows: Vec<_> = groups["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let agents = &row["subagents"];
+            let calls = &agents["firstEdit"]["calls"]["p50"];
+            json!([
+                row["period"],
+                row["main"]["requests"],
+                agents["conversation"]["requests"],
+                calls
+            ])
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [json!(["before", 1, 1, 2]), json!(["after", 0, 2, 1])]
+    );
+    let by_model = run(
+        root,
+        ReflectOptions {
+            group_by: vec![GroupBy::Model],
+            ..Default::default()
+        },
+    );
+    let edited = |row: &reverie::Group| {
+        let edit = row.subagents.as_ref().unwrap().first_edit.as_ref();
+        (row.model.clone().unwrap(), edit.map(|e| e.edited))
+    };
+    assert_eq!(
+        by_model
+            .groups
+            .unwrap()
+            .rows
+            .iter()
+            .map(edited)
+            .collect::<Vec<_>>(),
+        [
+            ("example/big".into(), Some(2)),
+            ("example/small".into(), None)
+        ]
+    );
+    let text = format_report(&report);
+    assert!(text.contains("Split at 2026-03-28T00:00:00.000Z"));
+    assert!(text.contains("Before the first edit · subagents, by when they began"));
+}

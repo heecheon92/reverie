@@ -1,8 +1,8 @@
 //! Context and cost per recorded model request. docs/observe.md defines the terms.
 use crate::{
-    ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests,
-    Subagents, Window, iso,
-    session::{Compaction, CostTotal, Request, Session},
+    ContextStats, CostMeasure, FirstEdit, Group, GroupBy, Groups, InputError, Period, RequestStats,
+    Requests, Subagents, Typical, Window, iso,
+    session::{Compaction, CostTotal, Request, Session, Start},
 };
 use chrono::DateTime;
 use indexmap::IndexMap;
@@ -21,6 +21,8 @@ pub(crate) struct Log {
     pub costs: Vec<(usize, CostTotal)>,
     /// None when the selected sessions have no subagent files.
     pub subagents: Option<Vec<SubagentRequest>>,
+    /// How subagents began, with the selected session at the top of the tree.
+    pub starts: Vec<(usize, Start)>,
 }
 
 pub(crate) struct SubagentRequest {
@@ -30,6 +32,32 @@ pub(crate) struct SubagentRequest {
     pub agent: usize,
     pub time: Option<i64>,
     pub request: Request,
+}
+
+/// Nearest rank: the smallest observed value with at least p% of values at or below it.
+fn rank(sorted: &[u64], p: usize) -> u64 {
+    sorted[(sorted.len() * p).div_ceil(100) - 1]
+}
+
+fn typical(values: impl Iterator<Item = u64>) -> Option<Typical> {
+    let mut values: Vec<_> = values.collect();
+    values.sort_unstable();
+    (!values.is_empty()).then(|| Typical {
+        measured: values.len(),
+        p50: rank(&values, 50),
+        p90: rank(&values, 90),
+    })
+}
+
+fn first_edit(starts: &[&Start]) -> Option<FirstEdit> {
+    let edited = || starts.iter().filter(|s| s.edited);
+    (!starts.is_empty()).then(|| FirstEdit {
+        started: starts.len(),
+        edited: edited().count(),
+        calls: typical(edited().map(|s| s.calls)),
+        lookups: typical(edited().map(|s| s.lookups)),
+        context: typical(edited().filter_map(|s| s.context)),
+    })
 }
 
 fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>) -> RequestStats {
@@ -42,14 +70,12 @@ fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>
         sizes.extend(request.context);
     }
     sizes.sort_unstable();
-    // Nearest rank: the smallest observed value with at least p% of values at or below it.
-    let rank = |p: usize| sizes[(sizes.len() * p).div_ceil(100) - 1];
     let context = (!sizes.is_empty()).then(|| ContextStats {
         sum: sizes.iter().map(|n| u128::from(*n)).sum(),
-        p50: rank(50),
-        p90: rank(90),
-        p95: rank(95),
-        max: rank(100),
+        p50: rank(&sizes, 50),
+        p90: rank(&sizes, 90),
+        p95: rank(&sizes, 95),
+        max: rank(&sizes, 100),
         over_threshold: threshold.map(|t| sizes.len() - sizes.partition_point(|n| *n <= t)),
     });
     RequestStats {
@@ -60,7 +86,11 @@ fn stats<'a>(requests: impl Iterator<Item = &'a Request>, threshold: Option<u64>
     }
 }
 
-fn subagents(requests: &[&SubagentRequest], threshold: Option<u64>) -> Subagents {
+fn subagents(
+    requests: &[&SubagentRequest],
+    starts: &[&Start],
+    threshold: Option<u64>,
+) -> Subagents {
     let part = |side: bool| {
         let own = requests.iter().map(|r| &r.request);
         stats(own.filter(|r| r.purpose.is_some() == side), threshold)
@@ -73,6 +103,7 @@ fn subagents(requests: &[&SubagentRequest], threshold: Option<u64>) -> Subagents
             .len(),
         conversation: part(false),
         side: part(true),
+        first_edit: first_edit(starts),
     }
 }
 
@@ -149,10 +180,11 @@ impl Log {
         purposes.sort_by(|a, x, b, y| y.len().cmp(&x.len()).then(a.cmp(b)));
         let main = stats(all().filter(|r| r.purpose.is_none()), threshold);
         let side = stats(all().filter(|r| r.purpose.is_some()), threshold);
+        let starts: Vec<_> = self.starts.iter().map(|(_, start)| start).collect();
         let subagents = self
             .subagents
             .as_ref()
-            .map(|list| subagents(&list.iter().collect::<Vec<_>>(), threshold));
+            .map(|list| subagents(&list.iter().collect::<Vec<_>>(), &starts, threshold));
         Requests {
             context_threshold: threshold,
             total_cost: subagents.as_ref().map(|s| total(&main, &side, s)),
@@ -172,6 +204,7 @@ impl Log {
     pub fn group(
         &self,
         by: &[GroupBy],
+        split: Option<i64>,
         threshold: Option<u64>,
         start: Option<i64>,
         end: i64,
@@ -179,6 +212,7 @@ impl Log {
         const WEEK: i64 = 7 * 86_400_000;
         #[derive(Clone, PartialEq, Eq, Hash)]
         struct Key<'a> {
+            period: Option<Period>,
             week: Option<i64>,
             session: Option<usize>,
             model: Option<&'a str>,
@@ -189,11 +223,17 @@ impl Log {
             side: Vec<&'a Request>,
             compactions: usize,
             subagents: Vec<&'a SubagentRequest>,
+            starts: Vec<&'a Start>,
             costs: Vec<&'a (usize, CostTotal)>,
         }
         let has = |dimension| by.contains(&dimension);
         // None when a record has no usable place on the timeline.
         let key = |session, time: Option<i64>, model| {
+            let period = match split {
+                Some(split) if time? < split => Some(Period::Before),
+                Some(_) => Some(Period::After),
+                None => None,
+            };
             let week = if has(GroupBy::Week) {
                 let age = end.checked_sub(time?).filter(|age| *age >= 0)?;
                 // The oldest instant of a window belongs to its last full week.
@@ -204,6 +244,7 @@ impl Log {
                 None
             };
             Some(Key {
+                period,
                 week,
                 session: has(GroupBy::Session).then_some(session),
                 model,
@@ -233,6 +274,13 @@ impl Log {
                 None => ungrouped += 1,
             }
         }
+        // Its first request is already in a group or counted as ungrouped.
+        for (session, start) in &self.starts {
+            let model = models.then(|| start.model.as_deref().unwrap_or("unknown"));
+            if let Some(key) = key(*session, start.time, model) {
+                groups.entry(key).or_default().starts.push(start);
+            }
+        }
         for (session, compaction) in &self.compactions {
             let model = models.then(|| compaction.model.as_deref().unwrap_or("unknown"));
             match key(*session, compaction.time, model) {
@@ -250,6 +298,7 @@ impl Log {
         }
         let order = |k: &Key, m: &Members| {
             (
+                k.period,
                 Reverse(k.week),
                 Reverse(m.main.len()),
                 Reverse(m.side.len()),
@@ -277,8 +326,9 @@ impl Log {
                 let subagents = self
                     .subagents
                     .is_some()
-                    .then(|| subagents(&members.subagents, threshold));
+                    .then(|| subagents(&members.subagents, &members.starts, threshold));
                 Ok(Group {
+                    period: key.period,
                     week,
                     session: key.session.map(|n| format!("S{n}")),
                     model: key.model.map(str::to_owned),
@@ -293,6 +343,7 @@ impl Log {
             .collect::<Result<_, InputError>>()?;
         Ok(Groups {
             by: by.to_vec(),
+            split_at: split.map(iso).transpose()?,
             ungrouped,
             rows,
         })
