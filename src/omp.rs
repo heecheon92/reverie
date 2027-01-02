@@ -7,7 +7,7 @@ mod history;
 
 use crate::{
     InputError,
-    adapter::{Adapter, Discovery, Replay, Source, Subagents},
+    adapter::{Adapter, Discovery, Replay, Subagents},
     history::History,
     jsonl::{Line, Lines, Object, counter, get, id},
     session::{Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
@@ -29,9 +29,9 @@ impl Adapter for Omp {
         crate::discover::discover(root, exclude, discover::INVALID_ROOT)
     }
 
-    fn subagents(&self, selected: &[Source], since: Option<i64>) -> Subagents {
+    fn subagents(&self, selected: &Discovery, since: Option<i64>) -> Subagents {
         let mut found = Subagents::default();
-        for (top, source) in selected.iter().enumerate() {
+        for (top, source) in selected.files.iter().enumerate() {
             discover::subagents(&source.path, top, since, &mut found);
         }
         found

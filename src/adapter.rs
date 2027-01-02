@@ -14,6 +14,8 @@ pub(crate) struct Source {
 #[derive(Default)]
 pub(crate) struct Discovery {
     pub files: Vec<Source>,
+    /// Every file that can hold a subagent, if the harness keeps them among the sessions.
+    pub candidates: Vec<PathBuf>,
     pub excluded: usize,
     pub unreadable_directories: usize,
 }
@@ -36,22 +38,24 @@ pub(crate) struct Subagents {
     pub unmodified: usize,
     pub advisors: usize,
     pub compressed: usize,
+    /// Their session is gone or excluded, so there is nothing to count them under.
+    pub unattached: usize,
     pub unreadable_directories: usize,
 }
 
 impl Subagents {
     pub fn scan(&self) -> Option<SubagentScan> {
         let files = self.files.len() + self.unmodified;
-        (files + self.advisors + self.compressed + self.unreadable_directories > 0).then_some(
-            SubagentScan {
-                files,
-                unmodified: self.unmodified,
-                advisor_files: self.advisors,
-                compressed_files: self.compressed,
-                unreadable_directories: self.unreadable_directories,
-                ..Default::default()
-            },
-        )
+        let skipped = self.advisors + self.compressed + self.unattached;
+        (files + skipped + self.unreadable_directories > 0).then_some(SubagentScan {
+            files,
+            unmodified: self.unmodified,
+            advisor_files: self.advisors,
+            compressed_files: self.compressed,
+            unattached_files: self.unattached,
+            unreadable_directories: self.unreadable_directories,
+            ..Default::default()
+        })
     }
 }
 
@@ -66,7 +70,7 @@ pub(crate) trait Adapter: Sync {
         exclude: &[String],
     ) -> Result<Discovery, InputError>;
 
-    fn subagents(&self, selected: &[Source], since: Option<i64>) -> Subagents;
+    fn subagents(&self, selected: &Discovery, since: Option<i64>) -> Subagents;
 
     /// Return selected records in line order. Merge repeated lines for one request
     /// within a file, normalize its counters and context, and keep models only on request.

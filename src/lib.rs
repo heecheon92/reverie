@@ -14,6 +14,7 @@
 mod adapter;
 mod analyze;
 mod claude_code;
+mod codex;
 mod discover;
 mod exposure;
 mod format;
@@ -146,6 +147,7 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     match options.harness {
         Harness::Omp => reflect_with(&omp::Omp, options),
         Harness::ClaudeCode => reflect_with(&claude_code::ClaudeCode, options),
+        Harness::Codex => reflect_with(&codex::Codex, options),
     }
 }
 
@@ -195,7 +197,8 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
     let models = by.contains(&GroupBy::Model);
     let since = range.as_ref().map(|r| *r.start());
     // A subagent can have activity even if its parent is unreadable or outside the window.
-    let subagents = adapter.subagents(&found.files, since);
+    let subagents = adapter.subagents(&found, since);
+    let mut families = vec![HashSet::new(); found.files.len()];
     let read_main = |source: &adapter::Source| {
         adapter.read_session(&source.path, range.as_ref(), models, false)
     };
@@ -212,7 +215,7 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
                 return;
             }
         };
-        let copied = session.merge(&mut seen);
+        let copied = session.merge(&mut seen, &mut families[index]);
         d.malformed += session.malformed;
         d.oversized += session.oversized;
         d.inherited_entries_skipped += session.inherited;
@@ -261,7 +264,7 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
                 }
             };
             let Transcript { top, purpose, .. } = subagents.files[agent];
-            scan.copied_entries_skipped += read.merge(&mut seen);
+            scan.copied_entries_skipped += read.merge(&mut seen, &mut families[top]);
             scan.malformed += read.malformed;
             scan.oversized += read.oversized;
             scan.missing_timestamp += read.undated;

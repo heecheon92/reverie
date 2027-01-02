@@ -2,7 +2,7 @@
 //!
 //! Shared code reads these types and never a harness's own names or file format.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Identity or comparison digest. The original text does not survive in it.
 pub(crate) type Key = [u8; 32];
@@ -121,12 +121,18 @@ pub(crate) struct CostTotal {
 pub(crate) struct Session {
     pub records: Vec<Record>,
     pub compactions: Vec<Compaction>,
+    /// Keys of records outside the window, if a copy can carry a later date.
+    pub outside: Vec<Key>,
+    /// By record key, a second identity that copies share, for a harness whose copies do
+    /// not keep the first. Only meaningful within one session and its subagents.
+    pub family: HashMap<Key, Key>,
     /// Inside and outside the window. An earlier total is needed to tell what a
     /// later one added.
     pub costs: Vec<CostTotal>,
     /// A selected total includes a model whose price the harness did not know.
     pub unpriced: bool,
     pub has_activity: bool,
+    /// Forked from another session, so it can hold copies.
     pub parent: bool,
     pub malformed: usize,
     pub oversized: usize,
@@ -139,10 +145,15 @@ pub(crate) struct Session {
 
 impl Session {
     /// Merge an accepted file in discovery order. Only earlier files own copies.
-    pub fn merge(&mut self, seen: &mut HashSet<Key>) -> usize {
+    /// `family` holds the second identities of its session and that one's subagents.
+    pub fn merge(&mut self, seen: &mut HashSet<Key>, family: &mut HashSet<Key>) -> usize {
         let before = self.records.len();
         self.records.retain(|record| {
-            if record.key.is_some_and(|key| seen.contains(&key)) {
+            let copy = |key: Key| {
+                let shared = self.family.get(&key).filter(|_| self.parent);
+                seen.contains(&key) || shared.is_some_and(|key| family.contains(key))
+            };
+            if record.key.is_some_and(copy) {
                 return false;
             }
             self.malformed += record.malformed;
@@ -154,6 +165,8 @@ impl Session {
         // Repeated identities within this file all count.
         seen.extend(self.records.iter().filter_map(|record| record.key));
         seen.extend(self.compactions.iter().filter_map(|c| c.key));
+        seen.extend(self.outside.drain(..));
+        family.extend(self.family.drain().map(|(_, shared)| shared));
         before - self.records.len()
     }
 }

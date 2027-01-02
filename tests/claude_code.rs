@@ -628,7 +628,7 @@ fn the_cli_finds_the_active_projects_and_explains_what_it_cannot_do() {
         ),
         (
             ["reflect", "--harness", "private"],
-            "--harness accepts omp or claude-code.",
+            "--harness accepts omp, claude-code or codex.",
         ),
     ] {
         let (status, text, error) = cli(root.path(), &args);

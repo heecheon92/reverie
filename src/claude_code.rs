@@ -2,7 +2,7 @@
 //! documented. docs/claude-code.md lists the sources for the shapes read here.
 use crate::{
     InputError,
-    adapter::{Adapter, Discovery, Source, Subagents, Transcript},
+    adapter::{Adapter, Discovery, Subagents, Transcript},
     discover::{discover, untouched_since},
     jsonl::{Line, Lines, Object, counter, get, id},
     session::{
@@ -36,9 +36,9 @@ impl Adapter for ClaudeCode {
         discover(root, exclude, INVALID_ROOT)
     }
 
-    fn subagents(&self, selected: &[Source], since: Option<i64>) -> Subagents {
+    fn subagents(&self, selected: &Discovery, since: Option<i64>) -> Subagents {
         let mut found = Subagents::default();
-        for (top, source) in selected.iter().enumerate() {
+        for (top, source) in selected.files.iter().enumerate() {
             let session = source.path.with_extension("");
             let dir = session.join("subagents");
             // The leaf checks keep a symlinked directory from leading elsewhere.
@@ -339,8 +339,8 @@ fn read_session(
             session.malformed += 1;
             continue;
         };
-        // An OMP journal, which would otherwise look like a session without activity.
-        if kind == "session" {
+        // An OMP or Codex file, which would otherwise look like a session without activity.
+        if kind == "session" || kind == "session_meta" {
             return Ok(None);
         }
         recognized = true;

@@ -45,7 +45,7 @@ Each line is one JSON object with a `type`. Reverie reads four kinds and skips t
 
 `message.usage` holds `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`, and can list the single calls behind them in `iterations`. `timestamp` is an ISO date with a time zone.
 
-A file is accepted when its first nonblank line is a JSON object with a `type`. A file with a `type: "session"` line is an OMP journal and is rejected. The OMP reader rejects Claude Code files in the same way, so a wrong `--harness` shows as `rejectedFiles`, not as wrong numbers.
+A file is accepted when its first nonblank line is a JSON object with a `type`. A file with a `type: "session"` line is an OMP journal and one with a `type: "session_meta"` line is a [Codex session](codex.md#records-reverie-reads). Both are rejected. The OMP and Codex readers reject Claude Code files in the same way, so a wrong `--harness` shows as `rejectedFiles`, not as wrong numbers.
 
 ## How Reverie interprets them
 

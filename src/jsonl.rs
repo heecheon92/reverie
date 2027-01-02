@@ -52,7 +52,7 @@ pub(crate) enum Line<'a> {
 }
 
 pub(crate) struct Lines {
-    reader: BufReader<fs::File>,
+    reader: BufReader<Box<dyn Read>>,
     buf: Vec<u8>,
     /// The rest of an oversized line is still unread.
     partial: bool,
@@ -60,8 +60,15 @@ pub(crate) struct Lines {
 
 impl Lines {
     pub fn open(path: &Path) -> io::Result<Self> {
+        let file = open_journal(path)?;
+        // Codex compresses sessions it has not touched for a while.
+        let reader: Box<dyn Read> = if path.extension().is_some_and(|ext| ext == "zst") {
+            Box::new(zstd::stream::read::Decoder::new(file)?)
+        } else {
+            Box::new(file)
+        };
         Ok(Self {
-            reader: BufReader::new(open_journal(path)?),
+            reader: BufReader::new(reader),
             buf: Vec::new(),
             partial: false,
         })

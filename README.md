@@ -4,13 +4,13 @@ Local retrospectives for coding agents.
 
 Reverie looks back at coding sessions to find changes worth testing in the agent's instructions, context, tools and workflow. The long-term aim is to improve the harness while keeping the model interchangeable and the developer in control.
 
-**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process. `reflect` can also read [Claude Code sessions](#read-claude-code-sessions).
+**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process. `reflect` reads three harnesses: OMP, [Claude Code](#read-claude-code-sessions) and [Codex](#read-codex-sessions).
 
 A second command, `reverie exposure`, estimates which stored content later requests kept carrying. It is an estimate from saved history, not a measurement of what was sent. It reads OMP sessions only.
 
 ## Try it with synthetic data
 
-Build from the repository root with Rust 1.90+ and Cargo. No JavaScript or Python toolchain is required.
+Build from the repository root with Rust 1.90+, Cargo and a C compiler, which the zstd library for compressed Codex sessions needs. No JavaScript or Python toolchain is required.
 
 ```sh
 cargo build --locked --release
@@ -53,7 +53,7 @@ Both commands accept the first five options. The other four belong to `reflect`.
 | `--last 7d` | Select events within a rolling window, in days or hours. Default is all dates. |
 | `--json` | Include every finding or element and structured coverage counts. |
 | `--show-sources` | Include private relative filenames to map S numbers to files. |
-| `--harness NAME` | `reflect` only. Whose sessions to read, `omp` or `claude-code`. Default is `omp`. |
+| `--harness NAME` | `reflect` only. Whose sessions to read, `omp`, `claude-code` or `codex`. Default is `omp`. |
 | `--large-output-bytes N` | `reflect` only. Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
 | `--context-threshold N` | `reflect` only. Also count requests whose context is above N tokens. There is no default, because a useful limit depends on the model and setup. |
 | `--group-by LIST` | `reflect` only. Add request statistics by `week`, `session` or `model`. Join them with commas to combine, as in `week,model`. Grouping by model shows the recorded provider and model names. |
@@ -91,6 +91,30 @@ Four things differ from an OMP report.
 
 Claude Code's transcript format is undocumented and can change with any release. The adapter has been checked against real sessions on one machine. [Reading Claude Code history](docs/claude-code.md) lists what is read, the source for each shape and what is missing.
 
+## Read Codex sessions
+
+Add `--harness codex` to `reflect` to read the sessions of OpenAI's Codex CLI. Without `--sessions`, Reverie reads `$CODEX_HOME` if that variable is set and `~/.codex` otherwise, current and archived sessions together.
+
+```sh
+reverie reflect --harness codex --last 7d
+reverie reflect --harness codex --last 28d --group-by week,model
+reverie reflect --harness codex --sessions ~/.codex/sessions/2026/12 --exclude 24
+```
+
+`--sessions` takes the Codex home, any folder inside it or one session file. `--exclude` takes a path relative to that root, a file or a folder. Old sessions that Codex has compressed to `.jsonl.zst` are read like the others.
+
+Five things differ from an OMP report.
+
+- **There is no cost.** Codex records none, and Reverie does not estimate it. Compare context and tokens instead.
+- **Repeated reads are not reported.** Codex has no tool for reading files. The model reads with shell commands. Recurring command errors and large outputs are reported as usual.
+- **Actions inside a script are not analyzed.** Newer Codex versions work mostly through a script tool. Commands a script runs return to the script, not the model. The report counts them under Coverage, and that count is a lower bound.
+- **Side requests depend on the version.** Reviews, memory and similar tasks that Codex runs in a session file of their own count as side requests. The request that writes a compaction summary is recorded only by newer versions.
+- **`exposure` is not available.** `reverie exposure --harness codex` stops with `exposure reads OMP sessions only.`
+
+Subagents are found across the whole Codex home and reported in their own section. A subagent whose session was deleted or excluded cannot be counted, and the report says how many such files there are.
+
+Codex's session files are its own storage and change between versions. The adapter was written from Codex's source at one commit and checked against real sessions on one machine. [Reading Codex history](docs/codex.md) lists what is read, the source for each shape and what is missing.
+
 ## Use the library
 
 The same Cargo package exposes synchronous analysis and formatting. This example assumes the checkout as the working directory.
@@ -119,6 +143,6 @@ For callers in other languages, use the CLI with `--json`. The [migration record
 - [Decisions and roadmap](docs/decisions.md) explains the principles, working choices and gates for changing them.
 - [Observe reference](docs/observe.md) defines the metrics, limitations and local validation procedure.
 - [Context exposure reference](docs/exposure.md) defines the exposure estimate, how replay works and its known errors.
-- [OMP source investigation](docs/omp.md), [Claude Code format notes](docs/claude-code.md) and [research comparison](docs/research.md) record the evidence behind the design.
+- [OMP source investigation](docs/omp.md), [Claude Code format notes](docs/claude-code.md), [Codex format notes](docs/codex.md) and [research comparison](docs/research.md) record the evidence behind the design.
 
-The prototype has been checked against synthetic tests and two upstream OMP histories. The Claude Code adapter has been checked against synthetic tests only. Personal usefulness still needs a trial on the developer's own machine. Somnia, the proposed optimization engine, belongs to a later milestone.
+The prototype has been checked against synthetic tests and two upstream OMP histories. The Claude Code and Codex adapters have each been checked against synthetic tests and against real sessions on one machine. Personal usefulness still needs a trial on the developer's own machine. Somnia, the proposed optimization engine, belongs to a later milestone.

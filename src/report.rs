@@ -36,6 +36,7 @@ pub enum Harness {
     #[default]
     Omp,
     ClaudeCode,
+    Codex,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +69,10 @@ pub struct SubagentScan {
     pub advisor_files: usize,
     /// Compressed transcripts, which are not read. Their requests are missing.
     pub compressed_files: usize,
+    /// Subagents of a session that is gone or excluded. Their requests are missing.
+    /// JSON omits zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unattached_files: usize,
     pub rejected_files: usize,
     pub unreadable_files: usize,
     pub unreadable_directories: usize,

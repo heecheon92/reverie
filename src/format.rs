@@ -351,6 +351,7 @@ pub fn format_report(report: &Report) -> String {
         match report.harness {
             Harness::Omp => "Reverie · OMP retrospective".into(),
             Harness::ClaudeCode => "Reverie · Claude Code retrospective".into(),
+            Harness::Codex => "Reverie · Codex retrospective".into(),
         },
         match &report.window {
             Some(w) => format!("{} through {}", w.from, w.to),
@@ -424,12 +425,16 @@ pub fn format_report(report: &Report) -> String {
     }
     if has_records {
         lines.extend(request_lines(&report.requests));
-        if report.harness == Harness::ClaudeCode {
-            lines.push(
-                "Claude Code does not record most background requests, such as compaction and titles, and usually no cost per request."
-                    .into(),
-            );
-        }
+        let gaps = match report.harness {
+            Harness::Omp => None,
+            Harness::ClaudeCode => Some(
+                "Claude Code does not record most background requests, such as compaction and titles, and usually no cost per request.",
+            ),
+            Harness::Codex => Some(
+                "Codex records no cost, and older versions no compaction requests. It reads files with shell commands, so repeated reads are not reported.",
+            ),
+        };
+        lines.extend(gaps.map(Into::into));
         if let Some(groups) = &report.groups {
             lines.extend(group_lines(groups, report.requests.context_threshold));
         }
@@ -476,6 +481,10 @@ pub fn format_report(report: &Report) -> String {
         (
             a.compressed_files,
             "compressed subagent files not read, so totals are too low",
+        ),
+        (
+            a.unattached_files,
+            "subagent files not counted, because their session is gone or excluded",
         ),
         (a.rejected_files, "invalid or unsupported subagent files"),
         (a.unreadable_files, "unreadable subagent files"),
