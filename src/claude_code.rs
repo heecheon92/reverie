@@ -6,7 +6,7 @@ use crate::{
     discover::{discover, untouched_since},
     jsonl::{Line, Lines, Object, counter, get, id},
     session::{
-        Call, Compaction, CostTotal, Event, Key, Outcome, Record, Request, Session, Tokens,
+        Action, Call, Compaction, CostTotal, Event, Key, Outcome, Record, Request, Session, Tokens,
         ToolKind,
     },
 };
@@ -267,17 +267,21 @@ fn outcome(name: &str, block: &Object, text: Option<&str>) -> Outcome {
     }
 }
 
+fn tool(name: &str) -> ToolKind {
+    match name {
+        "Read" => ToolKind::ReadFile,
+        "Bash" => ToolKind::Shell,
+        _ => ToolKind::Other,
+    }
+}
+
 fn result(block: &Object, entry: &Object, names: &HashMap<String, String>) -> Option<Event> {
     let call = id(block, "tool_use_id")?;
     // Results do not repeat the tool's name.
     let name = names.get(&call).cloned().unwrap_or_default();
     let text = text(block);
     let outcome = outcome(&name, block, text.as_deref());
-    let tool = match name.as_str() {
-        "Read" => ToolKind::ReadFile,
-        "Bash" => ToolKind::Shell,
-        _ => ToolKind::Other,
-    };
+    let tool = tool(&name);
     // For content it already showed, Claude Code can return a short note instead.
     let note = get::<Object>(entry, "toolUseResult")
         .is_some_and(|detail| id(&detail, "type").as_deref() == Some("file_unchanged"))
@@ -318,6 +322,9 @@ fn read_session(
     // Where each response was recorded, or None if it was not selected.
     let mut responses: HashMap<Identity, Option<usize>> = HashMap::new();
     let mut names = HashMap::new();
+    // Actions without a result so far, and the last script that returned.
+    let mut running: HashMap<String, (usize, String)> = HashMap::new();
+    let mut script = None;
     let mut conversation = None;
     let mut latest = None;
     let selected = |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|t| r.contains(&t)));
@@ -374,15 +381,48 @@ fn read_session(
             continue;
         }
         // A call made inside a REPL script. Its result went to the script, not to the
-        // model. The result of the script itself is an ordinary entry.
-        if get(&entry, "isVirtual") == Some(true) {
-            session.script_calls += usize::from(kind == "assistant" && !copied && selected(time));
+        // model. The result of the script itself is an ordinary entry, which Claude Code
+        // writes before the script's actions.
+        let inside = get(&entry, "isVirtual") == Some(true);
+        if inside && (subagent || copied) {
             continue;
         }
         let Some(message) = get::<Object>(&entry, "message") else {
             session.malformed += 1;
             continue;
         };
+        if inside && kind == "user" {
+            let blocks: Vec<Object> = get(&message, "content").unwrap_or_default();
+            for block in &blocks {
+                let made = id(block, "tool_use_id").and_then(|id| running.remove(&id));
+                if let Some((index, name)) = made {
+                    let action = &mut session.actions[index];
+                    action.result = line;
+                    action.outcome = outcome(&name, block, text(block).as_deref());
+                }
+            }
+            continue;
+        }
+        if inside {
+            if !selected(time) {
+                continue;
+            }
+            for call in calls(line, &message, &entry, &mut session.malformed) {
+                let tool = tool(&call.name);
+                session.actions.push(Action {
+                    key: digest(&("script", &call.id)),
+                    time,
+                    script,
+                    call: line,
+                    result: line,
+                    tool,
+                    command: call.key.filter(|_| tool == ToolKind::Shell),
+                    outcome: Outcome::Unknown,
+                });
+                running.insert(call.id, (session.actions.len() - 1, call.name));
+            }
+            continue;
+        }
         if kind == "user" {
             if copied {
                 continue;
@@ -398,6 +438,11 @@ fn read_session(
                         None => malformed += 1,
                     }
                 }
+            }
+            let returned =
+                |event: &Event| matches!(event, Event::Result { name, .. } if name == "REPL");
+            if events.iter().any(returned) {
+                script = Some(line);
             }
             if !selected(time) {
                 session.malformed += malformed;

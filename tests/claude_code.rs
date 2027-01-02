@@ -374,9 +374,126 @@ fn calls_inside_a_script_are_not_output_the_model_saw() {
     assert_eq!((s.tool_calls, s.tool_results, s.matched), (1, 1, 1));
     assert_eq!(report.requests.main.requests, 1);
     assert!(report.findings.is_empty());
-    // Left out, but not silently. The third is outside the window.
-    assert_eq!(report.diagnostics.script_calls_skipped, 2);
-    assert!(format_report(&report).contains("2 tool calls made inside scripts, not analyzed"));
+    // Counted apart. The third is outside the window.
+    let scripts = report.scripts.as_ref().unwrap();
+    assert_eq!((scripts.actions, scripts.commands), (2, 0));
+}
+
+#[test]
+fn a_command_that_fails_in_several_scripts_is_reported_apart_from_direct_calls() {
+    let inside = |id: &str, command: &str, folder: &str, text: &str, error: bool| {
+        let call = response(
+            &format!("v-{id}"),
+            call(id, "Bash", json!({"command":command})),
+            usage(0, 0, 0, 0),
+        );
+        let call = with(call, "cwd", json!(folder));
+        [call, result(id, json!(text), error)].map(|r| with(r, "isVirtual", json!(true)))
+    };
+    // Claude Code writes the actions of a script after the script's own result.
+    let script = |id: &str| {
+        [
+            response(
+                id,
+                call(id, "REPL", json!({"code":"private"})),
+                usage(1, 9, 0, 1),
+            ),
+            result(id, json!("done"), false),
+        ]
+    };
+    let timeout = "Exit code 143\nCommand timed out after 2m 0s private";
+    let mut records = Vec::new();
+    records.extend(script("s1"));
+    records.extend(inside(
+        "a1",
+        "private build",
+        "/private/p",
+        "Exit code 1",
+        true,
+    ));
+    records.extend(inside(
+        "a2",
+        "private build",
+        "/private/p",
+        "Exit code 1",
+        true,
+    ));
+    records.extend(inside("a3", "private build", "/private/p", "", false));
+    // A loop that waits fails many times, but only inside one script.
+    records.extend(inside(
+        "a4",
+        "private wait",
+        "/private/p",
+        "Exit code 1",
+        true,
+    ));
+    records.extend(inside(
+        "a5",
+        "private wait",
+        "/private/p",
+        "Exit code 1",
+        true,
+    ));
+    records.extend(inside("a6", "private slow", "/private/p", timeout, true));
+    records.extend(inside("a7", "private rm", "/private/p", "Refused", true));
+    records.extend(script("s2"));
+    records.extend(inside(
+        "b1",
+        "private build",
+        "/private/p",
+        "Exit code 2",
+        true,
+    ));
+    records.extend(inside("b2", "private slow", "/private/p", timeout, true));
+    records.extend(inside("b3", "private rm", "/private/p", "Refused", true));
+    // The same words in another directory are another command.
+    records.extend(inside(
+        "b4",
+        "private wait",
+        "/private/q",
+        "Exit code 1",
+        true,
+    ));
+    // The session ended before this one returned.
+    records.extend(
+        inside("b5", "private build", "/private/p", "", false)
+            .into_iter()
+            .take(1),
+    );
+    // The second file is a copy, which adds nothing.
+    let root = project(&[("a.jsonl", &records), ("b.jsonl", &records)]);
+    let report = run(&root, Default::default());
+    let data = json!(report);
+    assert_eq!(
+        data["scripts"],
+        json!({"actions":12, "commands":12, "errors":6, "timeouts":2, "unknownOutcomes":3,
+            "recurringGroups":1})
+    );
+    assert_eq!(
+        data["findings"],
+        json!([{"kind":"recurringScriptError", "session":"S1", "failures":3, "successes":1,
+            "evidence":[{"call":3, "result":4}, {"call":19, "result":20}]}])
+    );
+    let s = &report.summary;
+    assert_eq!((s.tool_calls, s.bash_errors, s.bash_timeouts), (2, 0, 0));
+    let text = format_report(&report);
+    assert!(text.contains("Inside scripts · Actions 12 · Commands 12 · Errors 6"));
+    assert!(text.contains("Failed in 2 scripts in S1 (3 failed runs, 1 successful) · 3→4, 19→20"));
+    assert!(!(text + &data.to_string()).contains("private"));
+
+    // A command that never succeeded comes first, even if fewer scripts met it.
+    for (id, command) in [
+        ("3", "private build"),
+        ("4", "private gone"),
+        ("5", "private gone"),
+    ] {
+        records.extend(script(&format!("s{id}")));
+        let action = format!("c{id}");
+        records.extend(inside(&action, command, "/private/p", "Exit code 1", true));
+    }
+    let text = format_report(&run(&project(&[("a.jsonl", &records)]), Default::default()));
+    let place = |start: &str| text.find(start).unwrap();
+    assert!(place("(2 failed runs, 0 successful)") < place("(4 failed runs, 1 successful)"));
 }
 
 #[test]

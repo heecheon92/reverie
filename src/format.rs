@@ -23,11 +23,17 @@ fn count(evidence: &[Pair], same: bool) -> usize {
         .count()
 }
 
-// Rank repeats that returned the same content above longer groups that changed.
+// Rank repeats that returned the same content above longer groups that changed, and
+// commands that never succeeded inside a script above those that did.
 fn score(f: &Finding) -> (u64, usize) {
     match f {
         Finding::LargeOutput { bytes, .. } => (*bytes, 0),
         Finding::RecurringBashError { evidence, .. } => (0, evidence.len()),
+        Finding::RecurringScriptError {
+            successes,
+            evidence,
+            ..
+        } => (u64::from(*successes == 0), evidence.len()),
         Finding::RepeatedRead { evidence, .. } => (count(evidence, true) as u64, evidence.len()),
     }
 }
@@ -49,8 +55,36 @@ fn content_split(repeats: usize, same: usize, changed: usize) -> String {
     }
 }
 
+fn pairs(evidence: &[Pair]) -> String {
+    let shown: Vec<_> = evidence
+        .iter()
+        .take(4)
+        .map(|p| {
+            if p.call == p.result {
+                p.call.to_string()
+            } else {
+                format!("{}→{}", p.call, p.result)
+            }
+        })
+        .collect();
+    let more = if evidence.len() > 4 { ", …" } else { "" };
+    shown.join(", ") + more
+}
+
 fn evidence(f: &Finding) -> String {
     match f {
+        Finding::RecurringScriptError {
+            session,
+            failures,
+            successes,
+            evidence,
+        } => format!(
+            "Failed in {} scripts in {session} ({} failed runs, {} successful) · {}",
+            number(evidence.len()),
+            number(failures),
+            number(successes),
+            pairs(evidence)
+        ),
         Finding::LargeOutput {
             session,
             result,
@@ -58,12 +92,6 @@ fn evidence(f: &Finding) -> String {
         } => format!("{} bytes at {session}:{result}", number(bytes)),
         Finding::RecurringBashError { session, evidence }
         | Finding::RepeatedRead { session, evidence } => {
-            let pairs = evidence
-                .iter()
-                .take(4)
-                .map(|p| format!("{}→{}", p.call, p.result))
-                .collect::<Vec<_>>();
-            let more = if evidence.len() > 4 { ", …" } else { "" };
             let split = if matches!(f, Finding::RepeatedRead { .. }) {
                 content_split(
                     evidence.len() - 1,
@@ -74,9 +102,9 @@ fn evidence(f: &Finding) -> String {
                 String::new()
             };
             format!(
-                "{} occurrences in {session}{split} · {}{more}",
+                "{} occurrences in {session}{split} · {}",
                 number(evidence.len()),
-                pairs.join(", ")
+                pairs(evidence)
             )
         }
     }
@@ -401,6 +429,19 @@ pub fn format_report(report: &Report) -> String {
                 number(report.large_output_bytes),
                 s.measured_outputs
             ),
+        ]);
+        if let Some(scripts) = &report.scripts {
+            lines.push(format!(
+                "Inside scripts · Actions {} · Commands {} · Errors {} · Recurring commands {} · Timeouts {} · Unknown {}",
+                number(scripts.actions),
+                number(scripts.commands),
+                number(scripts.errors),
+                number(scripts.recurring_groups),
+                number(scripts.timeouts),
+                number(scripts.unknown_outcomes)
+            ));
+        }
+        lines.extend([
             String::new(),
             format!(
                 "Reported tokens · Assistant messages {} · Auxiliary calls {}",
@@ -431,7 +472,7 @@ pub fn format_report(report: &Report) -> String {
                 "Claude Code does not record most background requests, such as compaction and titles, and usually no cost per request.",
             ),
             Harness::Codex => Some(
-                "Codex records no cost, and older versions no compaction requests. It reads files with shell commands, so repeated reads are not reported.",
+                "Codex records no cost, and older versions no compaction requests or actions inside scripts. It reads files with shell commands, so repeated reads are not reported.",
             ),
         };
         lines.extend(gaps.map(Into::into));
@@ -462,10 +503,6 @@ pub fn format_report(report: &Report) -> String {
         ),
         (d.inherited_entries_skipped, "inherited entries skipped"),
         (d.copied_entries_skipped, "copied entries skipped"),
-        (
-            d.script_calls_skipped,
-            "tool calls made inside scripts, not analyzed",
-        ),
         (
             d.unpriced_sessions,
             "sessions whose saved cost can be wrong, because a model's price was unknown",
@@ -511,6 +548,7 @@ pub fn format_report(report: &Report) -> String {
         for (kind, label) in [
             ("repeatedRead", "Repeated reads"),
             ("recurringBashError", "Recurring bash errors"),
+            ("recurringScriptError", "Recurring errors inside scripts"),
             ("largeOutput", "Large outputs"),
         ] {
             let mut items: Vec<_> = report

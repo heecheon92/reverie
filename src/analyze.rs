@@ -1,9 +1,70 @@
 use crate::{
     Finding, Pair, Report,
-    session::{Call, Event, Key, Outcome, ToolKind},
+    session::{Action, Call, Event, Key, Outcome, ToolKind},
 };
 use indexmap::IndexMap;
 use std::collections::HashMap;
+
+#[derive(Default)]
+struct Attempts {
+    /// The first failure in each script.
+    evidence: Vec<Pair>,
+    script: Option<usize>,
+    failures: usize,
+    successes: usize,
+}
+
+/// Actions inside scripts never add to the summary, which covers what the model called
+/// and saw. A script can retry in a loop without the model deciding anything in
+/// between, so a failure recurs only if another script meets it again.
+pub(crate) fn analyze_scripts(actions: &[Action], session: &str, report: &mut Report) {
+    if actions.is_empty() {
+        return;
+    }
+    let s = report.scripts.get_or_insert_default();
+    let mut commands: IndexMap<Key, Attempts> = IndexMap::new();
+    for action in actions {
+        s.actions += 1;
+        if action.tool != ToolKind::Shell {
+            continue;
+        }
+        s.commands += 1;
+        match action.outcome {
+            Outcome::Success => {}
+            Outcome::Error => s.errors += 1,
+            Outcome::Timeout => s.timeouts += 1,
+            Outcome::Unknown => s.unknown_outcomes += 1,
+        }
+        let Some(key) = action.command else {
+            continue;
+        };
+        let attempts = commands.entry(key).or_default();
+        match action.outcome {
+            Outcome::Success => attempts.successes += 1,
+            Outcome::Error => {
+                attempts.failures += 1;
+                if action.script.is_some() && attempts.script != action.script {
+                    attempts.script = action.script;
+                    attempts.evidence.push(Pair {
+                        call: action.call,
+                        result: action.result,
+                        same_content: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    for attempts in commands.into_values().filter(|a| a.evidence.len() >= 2) {
+        s.recurring_groups += 1;
+        report.findings.push(Finding::RecurringScriptError {
+            session: session.into(),
+            failures: attempts.failures,
+            successes: attempts.successes,
+            evidence: attempts.evidence,
+        });
+    }
+}
 
 /// Group only within a single journal and selected event window.
 pub(crate) fn analyze(

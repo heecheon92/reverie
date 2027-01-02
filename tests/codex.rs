@@ -295,7 +295,7 @@ fn commands_report_their_exit_code_even_when_they_finish_later() {
 }
 
 #[test]
-fn actions_inside_a_script_are_counted_but_not_analyzed() {
+fn actions_inside_a_script_are_counted_apart_from_direct_calls() {
     let action = |id: &str, kind: &str, source: &str| {
         line(
             "event_msg",
@@ -331,9 +331,84 @@ fn actions_inside_a_script_are_counted_but_not_analyzed() {
             ..Default::default()
         },
     );
-    assert_eq!(report.diagnostics.script_calls_skipped, 2);
+    let scripts = report.scripts.as_ref().unwrap();
+    assert_eq!(
+        (scripts.actions, scripts.commands, scripts.errors),
+        (2, 1, 1)
+    );
     assert_eq!((report.summary.matched, report.summary.bash_errors), (1, 0));
     assert_eq!(json!(report.findings)[0]["bytes"], 4);
+}
+
+#[test]
+fn a_command_that_fails_in_several_scripts_recurs() {
+    let inside = |id: &str, command: &str, folder: &str, status: &str, code: Option<i64>| {
+        line(
+            "event_msg",
+            json!({"type":"item_completed", "item":{"type":"CommandExecution", "id":id,
+                "command":["/bin/zsh", "-lc", command], "cwd":folder, "status":status,
+                "exit_code":code, "source":"unified_exec_startup"}}),
+        )
+    };
+    let script = |id: &str| {
+        line(
+            "response_item",
+            json!({"type":"custom_tool_call", "call_id":id, "name":"exec", "input":"private"}),
+        )
+    };
+    let old = [
+        header("a", json!({})),
+        // Without a script before it, this is not evidence of another one.
+        inside("a0", "private wait", "/private/p", "failed", Some(1)),
+        script("s1"),
+        inside("a1", "private build", "/private/p", "failed", Some(1)),
+        inside("a2", "private wait", "/private/p", "failed", Some(1)),
+        // Waiting for the same script does not start another one.
+        call("w1", "wait", json!({"cell_id":"1"})),
+        inside("a3", "private wait", "/private/p", "failed", Some(1)),
+        inside("a4", "private rm", "/private/p", "declined", Some(-1)),
+        inside("a5", "private odd", "/private/p", "completed", None),
+    ];
+    let new = [
+        script("s2"),
+        inside("b1", "private build", "/private/p", "completed", Some(0)),
+        inside("b2", "private build", "/private/p", "failed", Some(2)),
+        inside("b3", "private wait", "/private/q", "failed", Some(1)),
+        inside("b4", "private rm", "/private/p", "declined", Some(-1)),
+    ];
+    let records: Vec<_> = old.iter().chain(&new).cloned().collect();
+    // A fork dates its copies anew. The original is outside the window of the last run.
+    let mut fork = vec![header("b", json!({"forked_from_id":"a"}))];
+    fork.extend(records[1..].iter().cloned());
+    fork.push(said());
+    let root = home(&[("a", &records), ("b", &fork)]);
+    let report = run(root.path(), Default::default());
+    let data = json!(report);
+    assert_eq!(
+        data["scripts"],
+        json!({"actions":10, "commands":10, "errors":6, "timeouts":0, "unknownOutcomes":3,
+            "recurringGroups":1})
+    );
+    assert_eq!(
+        data["findings"],
+        json!([{"kind":"recurringScriptError", "session":"S1", "failures":2, "successes":1,
+            "evidence":[{"call":4, "result":4}, {"call":12, "result":12}]}])
+    );
+    let text = format_report(&report);
+    assert!(text.contains("Failed in 2 scripts in S1 (2 failed runs, 1 successful) · 4, 12"));
+    assert!(!(text + &data.to_string()).contains("private"));
+
+    let records: Vec<_> = records.into_iter().map(|r| dated(r, OLD)).collect();
+    let root = home(&[("a", &records), ("b", &fork)]);
+    let report = run(
+        root.path(),
+        ReflectOptions {
+            last: Some("7d".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.summary.sessions, 1);
+    assert!(report.scripts.is_none() && report.findings.is_empty());
 }
 
 #[test]

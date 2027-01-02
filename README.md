@@ -86,7 +86,7 @@ Four things differ from an OMP report.
 
 - **Cost is known per session, not per request.** Current Claude Code versions save a running total for each session, which the report shows as **Session cost**. It includes subagents and background requests. Like the cost in Claude Code's `/usage`, it is an estimate and not your bill. The cost of single requests is usually unavailable, and Reverie does not estimate it.
 - **Side requests are incomplete.** Claude Code does not save its background requests for titles, suggestions and most other tasks, so the side count is a lower bound.
-- **Tool calls inside a script are not analyzed.** When Claude works through its REPL tool, the script gets the results of its calls, not the model. The report counts these calls under Coverage.
+- **Tool calls inside a script are reported apart.** When Claude works through its REPL tool, the script gets the results of its calls, not the model. They stay out of the summary and have their own line, **Inside scripts**, and their own finding for a command that failed in two or more scripts of a session. Claude Code saves the output of a successful call inside a script empty, so sizes and repeated reads are not reported there.
 - **`exposure` is not available.** `reverie exposure --harness claude-code` stops with `exposure reads OMP sessions only.`
 
 Claude Code's transcript format is undocumented and can change with any release. The adapter has been checked against real sessions on one machine. [Reading Claude Code history](docs/claude-code.md) lists what is read, the source for each shape and what is missing.
@@ -107,7 +107,7 @@ Five things differ from an OMP report.
 
 - **There is no cost.** Codex records none, and Reverie does not estimate it. Compare context and tokens instead.
 - **Repeated reads are not reported.** Codex has no tool for reading files. The model reads with shell commands. Recurring command errors and large outputs are reported as usual.
-- **Actions inside a script are not analyzed.** Newer Codex versions work mostly through a script tool. Commands a script runs return to the script, not the model. The report counts them under Coverage, and that count is a lower bound.
+- **Actions inside a script are reported apart.** Newer Codex versions work mostly through a script tool. Commands a script runs return to the script, not the model. They stay out of the summary and have their own line, **Inside scripts**, and their own finding for a command that failed in two or more scripts of a session. Not every Codex version records them, so these counts are lower bounds.
 - **Side requests depend on the version.** Reviews, memory and similar tasks that Codex runs in a session file of their own count as side requests. The request that writes a compaction summary is recorded only by newer versions.
 - **`exposure` is not available.** `reverie exposure --harness codex` stops with `exposure reads OMP sessions only.`
 

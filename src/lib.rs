@@ -184,6 +184,7 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
         },
         subagent_scan: None,
         summary: Summary::default(),
+        scripts: None,
         usage: Usage::default(),
         requests: Requests::default(),
         groups: None,
@@ -220,7 +221,6 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
         d.oversized += session.oversized;
         d.inherited_entries_skipped += session.inherited;
         d.copied_entries_skipped += copied;
-        d.script_calls_skipped += session.script_calls;
         d.unpriced_sessions += usize::from(session.unpriced);
         d.missing_timestamp += session.undated;
         // A selected compaction belongs to this file even without selected activity.
@@ -242,8 +242,10 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
             return;
         }
         d.parent_sessions += usize::from(session.parent);
+        let alias = format!("S{number}");
         let events = session.records.into_iter().map(|r| (r.line, r.event));
-        analyze::analyze(events, &format!("S{number}"), &mut report);
+        analyze::analyze(events, &alias, &mut report);
+        analyze::analyze_scripts(&session.actions, &alias, &mut report);
     });
     // Read after every selected session, so history a subagent copied stays with
     // the original and the main numbers never depend on subagents.

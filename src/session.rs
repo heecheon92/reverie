@@ -117,6 +117,24 @@ pub(crate) struct CostTotal {
     pub cost: f64,
 }
 
+/// A tool call made by a script the model wrote. Its result went to the script, so it is
+/// neither a call the model made nor output the model saw.
+pub(crate) struct Action {
+    /// Never equal to the key of a record.
+    pub key: Option<Key>,
+    pub time: Option<i64>,
+    /// Equal for actions of one script, which can repeat a command in a loop. None if
+    /// no script was recorded before it.
+    pub script: Option<usize>,
+    /// Both the same line if the harness writes one record for call and result.
+    pub call: usize,
+    pub result: usize,
+    pub tool: ToolKind,
+    /// For a shell command, equal for the same command in the same directory.
+    pub command: Option<Key>,
+    pub outcome: Outcome,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub records: Vec<Record>,
@@ -138,14 +156,14 @@ pub(crate) struct Session {
     pub oversized: usize,
     pub inherited: usize,
     pub undated: usize,
-    /// Selected tool calls made by a script the model wrote. Only the script saw
-    /// their results, so they have no records.
-    pub script_calls: usize,
+    /// Selected actions inside scripts, apart from the records.
+    pub actions: Vec<Action>,
 }
 
 impl Session {
     /// Merge an accepted file in discovery order. Only earlier files own copies.
     /// `family` holds the second identities of its session and that one's subagents.
+    /// Returns the number of copied records, without copied script actions.
     pub fn merge(&mut self, seen: &mut HashSet<Key>, family: &mut HashSet<Key>) -> usize {
         let before = self.records.len();
         self.records.retain(|record| {
@@ -162,9 +180,12 @@ impl Session {
         });
         self.compactions
             .retain(|c| !c.key.is_some_and(|key| seen.contains(&key)));
+        self.actions
+            .retain(|a| !a.key.is_some_and(|key| seen.contains(&key)));
         // Repeated identities within this file all count.
         seen.extend(self.records.iter().filter_map(|record| record.key));
         seen.extend(self.compactions.iter().filter_map(|c| c.key));
+        seen.extend(self.actions.iter().filter_map(|a| a.key));
         seen.extend(self.outside.drain(..));
         family.extend(self.family.drain().map(|(_, shared)| shared));
         before - self.records.len()

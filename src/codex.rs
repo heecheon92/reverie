@@ -5,7 +5,9 @@ use crate::{
     discover::untouched_since,
     jsonl::{Line, Lines, Object, counter, get, id},
     parallel,
-    session::{Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
+    session::{
+        Action, Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind,
+    },
 };
 use chrono::DateTime;
 use serde::Serialize;
@@ -96,9 +98,9 @@ impl Adapter for Codex {
         path: &Path,
         range: Option<&RangeInclusive<i64>>,
         models: bool,
-        _subagent: bool,
+        subagent: bool,
     ) -> io::Result<Option<Session>> {
-        read_session(path, range, models)
+        read_session(path, range, models, subagent)
     }
 }
 
@@ -451,6 +453,39 @@ fn command(text: &str) -> Option<Command> {
     Some(Command::Running { process })
 }
 
+/// An item Codex lists once it is done. None for one that is not a tool call, or that
+/// the user ran.
+fn action(line: usize, time: Option<i64>, script: Option<usize>, item: &Object) -> Option<Action> {
+    let tool = match id(item, "type")?.as_str() {
+        "CommandExecution" => ToolKind::Shell,
+        "FileChange" | "McpToolCall" => ToolKind::Other,
+        _ => return None,
+    };
+    if id(item, "source").as_deref() == Some("user_shell") {
+        return None;
+    }
+    let shell = tool == ToolKind::Shell;
+    let declined = id(item, "status").as_deref() == Some("declined");
+    let code = get::<i64>(item, "exit_code").filter(|_| !declined);
+    Some(Action {
+        key: digest(&("script", id(item, "id")?)),
+        time,
+        script,
+        call: line,
+        result: line,
+        tool,
+        command: get::<Value>(item, "command")
+            .filter(|command| shell && command.is_array())
+            .and_then(|command| digest(&(command, id(item, "cwd")))),
+        outcome: match code {
+            _ if !shell => Outcome::Success,
+            None => Outcome::Unknown,
+            Some(0) => Outcome::Success,
+            Some(_) => Outcome::Error,
+        },
+    })
+}
+
 /// Calls made so far in a file, and where commands still run in the background.
 #[derive(Default)]
 struct Calls {
@@ -588,6 +623,7 @@ fn read_session(
     path: &Path,
     range: Option<&RangeInclusive<i64>>,
     models: bool,
+    subagent: bool,
 ) -> io::Result<Option<Session>> {
     let mut lines = Lines::open(path)?;
     let (thread, start, provider, mut cwd, forked) = {
@@ -615,7 +651,9 @@ fn read_session(
     let mut latest = None;
     let mut recorded: Vec<Counts> = Vec::new();
     let mut last_response: Option<(String, usize, Counts)> = None;
-    let mut actions: Vec<(String, Option<i64>)> = Vec::new();
+    let mut actions = Vec::new();
+    // Where the last script started.
+    let mut script = None;
     let mut copied = false;
     for line in 2.. {
         let entry = match lines.next()? {
@@ -761,26 +799,18 @@ fn read_session(
                 });
                 session.has_activity = true;
             }
-            ("event_msg", "item_completed") => {
-                let Some(item) = get::<Object>(&payload, "item") else {
-                    continue;
-                };
-                let kind = id(&item, "type").unwrap_or_default();
-                let user = id(&item, "source").as_deref() == Some("user_shell");
-                if matches!(
-                    kind.as_str(),
-                    "CommandExecution" | "FileChange" | "McpToolCall"
-                ) && !user
-                    && let Some(id) = id(&item, "id")
-                {
-                    actions.push((id, time));
-                }
+            ("event_msg", "item_completed") if !subagent => {
+                let item = get::<Object>(&payload, "item");
+                actions.extend(item.and_then(|item| action(line, time, script, &item)));
             }
             (
                 "response_item",
                 "function_call" | "custom_tool_call" | "local_shell_call" | "tool_search_call",
             ) => match calls.call(line, &payload, &subtype, cwd.as_deref()) {
                 Some(call) => {
+                    if call.name == "exec" {
+                        script = Some(line);
+                    }
                     let index = log.response(line, time);
                     if let Event::Assistant { calls, .. } = &mut log.records[index].event {
                         calls.push(call);
@@ -816,15 +846,20 @@ fn read_session(
     session.records = log.records;
     let selected = |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|t| r.contains(&t)));
     // Codex also lists actions of ordinary calls, under the ID of the call.
-    session.script_calls = actions
-        .iter()
-        .filter(|(id, time)| !calls.made.contains_key(id) && selected(*time))
-        .count();
+    if !actions.is_empty() {
+        let direct = calls.made.keys().filter_map(|id| digest(&("script", id)));
+        let direct: HashSet<_> = direct.collect();
+        actions.retain(|a: &Action| !a.key.is_some_and(|key| direct.contains(&key)));
+        session.actions = actions;
+    }
     if range.is_some() {
         session.undated += session.records.iter().filter(|r| r.time.is_none()).count();
         // A fork dates its copies anew, so they can fall inside the window alone.
         let outside = session.records.iter().filter(|r| !selected(r.time));
         session.outside = outside.filter_map(|record| record.key).collect();
+        let outside = session.actions.iter().filter(|a| !selected(a.time));
+        session.outside.extend(outside.filter_map(|a| a.key));
+        session.actions.retain(|action| selected(action.time));
         session.records.retain(|record| selected(record.time));
         session.compactions.retain(|c| selected(c.time));
     }

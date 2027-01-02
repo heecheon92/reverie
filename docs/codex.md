@@ -146,7 +146,10 @@ The shell tools are `exec_command`, `write_stdin`, `shell_command` and `shell`. 
 - **Recurring errors** compare the command (`cmd` or `command`) and its folder. The folder is `workdir` of the call, or else the `cwd` of the last `turn_context`.
 - **Other tools** record no outcome. They are never counted as errors.
 - **Output size** is the UTF-8 length of a result's text, for any tool. For a shell tool that text includes the header, or the whole JSON wrapper. Images are left out.
-- **Actions inside a script.** Newer versions work mostly through a script tool, `exec`. A script can run commands, change files and call MCP tools. These appear as `item_completed` events of type `CommandExecution`, `FileChange` or `McpToolCall`, whose ID is not the ID of a call. Their results go to the script and not to the model, so Reverie leaves them out of every number and finding and gives their count as `diagnostics.scriptCallsSkipped`. Commands the user ran are not counted. Not every version records these events, so the count is a lower bound. The result of the script itself counts like any other.
+- **Actions inside a script.** Newer versions work mostly through a script tool, `exec`. A script can run commands, change files and call MCP tools. These appear as `item_completed` events of type `CommandExecution`, `FileChange` or `McpToolCall`, whose ID is not the ID of a call. Their results go to the script and not to the model, so Reverie keeps them out of the summary and the findings above and reports them as [actions inside scripts](observe.md#actions-inside-scripts). Commands the user ran are not counted. The result of the script itself counts like any other.
+- **Outcomes inside a script.** One record holds the action and its result, so a piece of evidence has the same line for both. For a `CommandExecution` the outcome is `exit_code`: 0 is a success and any other code an error. A `status` of `declined`, or no code, is an unknown outcome. No timeouts are recorded there. Commands are compared by `command` and `cwd` of the item.
+- **Which script.** An action belongs to the last `exec` call before it. A `wait` call starts no new script. A command still running when the next script starts can therefore land under the next one, which can make one script's failures look like two.
+- **Lower bounds.** Not every version records these events, so the counts of actions, commands and errors are lower bounds.
 
 ## Missing or uncertain
 
@@ -157,7 +160,7 @@ The shell tools are `exec_command`, `write_stdin`, `shell_command` and `shell`. 
 - *Source.* When Codex upgrades a subagent's file that contains a compaction, it keeps only the part from the newest compaction on. Earlier requests of that subagent are then no longer in the file.
 - Codex records no cost, so requests can be compared by context and tokens only.
 - Compaction requests are missing for versions without usage records. Other background requests that Codex makes without a session file of their own are not visible.
-- Repeated reads are not reported. In a session that works mostly through scripts, commands inside them do not appear either, and `scriptCallsSkipped` undercounts them.
+- Repeated reads are not reported. Commands inside scripts are reported only for versions that record them, and only as outcomes: neither their output size nor a timeout is known.
 - `local_shell_call`, the shell call of the oldest versions, is not classified as a shell command. Its results count for output size only.
 - The text of a command result comes from the English strings in the source. If they change, those results become unknown outcomes.
 - An unknown record type is skipped without a count, so a renamed record lowers the numbers silently.

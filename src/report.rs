@@ -18,6 +18,9 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent_scan: Option<SubagentScan>,
     pub summary: Summary,
+    /// None when the selected sessions have no actions inside scripts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scripts: Option<Scripts>,
     pub usage: Usage,
     pub requests: Requests,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,6 +105,21 @@ pub struct Summary {
     pub recurring_bash_groups: usize,
     pub measured_outputs: usize,
     pub large_outputs: usize,
+}
+
+/// Tool calls made by scripts the model wrote. Their results went to the script and not
+/// to the model, so none of them are part of the summary.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scripts {
+    pub actions: usize,
+    /// Actions that ran a shell command. Only these are checked for failures.
+    pub commands: usize,
+    pub errors: usize,
+    pub timeouts: usize,
+    pub unknown_outcomes: usize,
+    /// Commands that failed in at least two scripts of one session.
+    pub recurring_groups: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -315,10 +333,6 @@ pub struct Diagnostics {
     /// Entries already counted from an earlier file. JSON omits zero.
     #[serde(skip_serializing_if = "is_zero")]
     pub copied_entries_skipped: usize,
-    /// Tool calls made inside a script, whose results the model did not see. JSON
-    /// omits zero.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub script_calls_skipped: usize,
     /// Sessions whose saved cost can be wrong, because the harness did not know the
     /// price of a model. JSON omits zero.
     #[serde(skip_serializing_if = "is_zero")]
@@ -351,6 +365,16 @@ pub enum Finding {
         session: String,
         evidence: Vec<Pair>,
     },
+    /// The same command failed in at least two scripts of one session.
+    RecurringScriptError {
+        session: String,
+        /// All failures of the command, including repeats within one script.
+        failures: usize,
+        /// Runs of the same command that succeeded, before or after a failure.
+        successes: usize,
+        /// The first failure in each script.
+        evidence: Vec<Pair>,
+    },
     LargeOutput {
         session: String,
         result: usize,
@@ -363,6 +387,7 @@ impl Finding {
         match self {
             Self::RepeatedRead { .. } => "repeatedRead",
             Self::RecurringBashError { .. } => "recurringBashError",
+            Self::RecurringScriptError { .. } => "recurringScriptError",
             Self::LargeOutput { .. } => "largeOutput",
         }
     }
@@ -374,6 +399,9 @@ impl Finding {
             }
             Self::RecurringBashError { .. } => {
                 "Compare the first error with later attempts. If the cause persisted, try a prerequisite check before retrying."
+            }
+            Self::RecurringScriptError { .. } => {
+                "Check whether the failure was expected, such as a wait for something to be ready. If it was not, compare the scripts to see what changed between them."
             }
             Self::LargeOutput { .. } => {
                 "Check which lines informed the next step. Try a narrower query while keeping full diagnostics available."
