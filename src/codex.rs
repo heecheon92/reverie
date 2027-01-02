@@ -8,6 +8,7 @@ use crate::{
     session::{
         Action, Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind,
     },
+    shell::{self, missing_commands},
 };
 use chrono::DateTime;
 use serde::Serialize;
@@ -431,6 +432,19 @@ enum Command {
     Running { process: u64 },
 }
 
+/// The commands a shell could not find, from the text of a shell tool.
+fn missing(text: &str) -> Vec<Key> {
+    if !text.contains(shell::MESSAGE) {
+        return Vec::new();
+    }
+    let wrapper: Option<Value> = text
+        .starts_with('{')
+        .then(|| serde_json::from_str(text).ok())
+        .flatten();
+    let output = wrapper.as_ref().and_then(|w| w.get("output")?.as_str());
+    missing_commands(output.unwrap_or(text))
+}
+
 /// What a shell tool says above the output of its command, or in its JSON wrapper.
 /// None if the command never ran, for example because a hook blocked it.
 fn command(text: &str) -> Option<Command> {
@@ -467,10 +481,12 @@ fn action(line: usize, time: Option<i64>, script: Option<usize>, item: &Object) 
     let shell = tool == ToolKind::Shell;
     let declined = id(item, "status").as_deref() == Some("declined");
     let code = get::<i64>(item, "exit_code").filter(|_| !declined);
-    let message = code.filter(|code| shell && *code != 0).and_then(|code| {
-        let output = get::<String>(item, "aggregated_output")?;
-        (!output.trim().is_empty()).then(|| digest(&(code, output)))?
-    });
+    let output = get::<String>(item, "aggregated_output")
+        .filter(|_| shell)
+        .unwrap_or_default();
+    let message = code
+        .filter(|code| *code != 0 && !output.trim().is_empty())
+        .and_then(|code| digest(&(code, &output)));
     Some(Action {
         key: digest(&("script", id(item, "id")?)),
         time,
@@ -488,6 +504,7 @@ fn action(line: usize, time: Option<i64>, script: Option<usize>, item: &Object) 
             Some(_) => Outcome::Error,
         },
         message,
+        missing: missing_commands(&output),
     })
 }
 
@@ -554,6 +571,10 @@ impl Calls {
         Some(Event::Result {
             id,
             name,
+            missing: match &text {
+                Some(text) if shell => missing(text),
+                _ => Vec::new(),
+            },
             tool: if shell {
                 ToolKind::Shell
             } else {

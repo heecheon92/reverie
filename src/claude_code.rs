@@ -9,6 +9,7 @@ use crate::{
         Action, Call, Compaction, CostTotal, Event, Key, Outcome, Record, Request, Session, Tokens,
         ToolKind,
     },
+    shell::{self, missing_commands},
 };
 use chrono::DateTime;
 use serde::Serialize;
@@ -267,6 +268,23 @@ fn outcome(name: &str, block: &Object, text: Option<&str>) -> Outcome {
     }
 }
 
+/// The commands a shell could not find during an action inside a script. The message
+/// holds the output only if the action failed. Otherwise it is in the details.
+fn missing_inside(text: Option<&str>, entry: &Object) -> Vec<Key> {
+    let mut missing = missing_commands(text.unwrap_or_default());
+    if entry
+        .get("toolUseResult")
+        .is_some_and(|raw| raw.get().contains(shell::MESSAGE))
+    {
+        let detail: Object = get(entry, "toolUseResult").unwrap_or_default();
+        for stream in ["stdout", "stderr"] {
+            let output: String = get(&detail, stream).unwrap_or_default();
+            missing.extend(missing_commands(&output));
+        }
+    }
+    missing
+}
+
 fn tool(name: &str) -> ToolKind {
     match name {
         "Read" => ToolKind::ReadFile,
@@ -292,10 +310,15 @@ fn result(block: &Object, entry: &Object, names: &HashMap<String, String>) -> Op
         .then(|| block.get("content"))
         .flatten()
         .map(|raw| Sha256::digest(raw.get()).into());
+    let missing = match &text {
+        Some(text) if tool == ToolKind::Shell => missing_commands(text),
+        _ => Vec::new(),
+    };
     Some(Event::Result {
         id: call,
         name,
         tool,
+        missing,
         bytes: text.map(|text| text.len() as u64),
         outcome,
         content,
@@ -400,6 +423,9 @@ fn read_session(
                     action.result = line;
                     let text = text(block);
                     action.outcome = outcome(&name, block, text.as_deref());
+                    if action.tool == ToolKind::Shell {
+                        action.missing = missing_inside(text.as_deref(), &entry);
+                    }
                     // The first line is only the exit code.
                     action.message = text
                         .filter(|_| action.outcome == Outcome::Error)
@@ -425,6 +451,7 @@ fn read_session(
                     command: call.key.filter(|_| tool == ToolKind::Shell),
                     outcome: Outcome::Unknown,
                     message: None,
+                    missing: Vec::new(),
                 });
                 running.insert(call.id, (session.actions.len() - 1, call.name));
             }

@@ -4,7 +4,7 @@ Local retrospectives for coding agents.
 
 Reverie looks back at coding sessions to find changes worth testing in the agent's instructions, context, tools and workflow. The long-term aim is to improve the harness while keeping the model interchangeable and the developer in control.
 
-**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process. `reflect` reads three harnesses: OMP, [Claude Code](#read-claude-code-sessions) and [Codex](#read-codex-sessions).
+**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows commands the shell could not find, repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process. `reflect` reads three harnesses: OMP, [Claude Code](#read-claude-code-sessions) and [Codex](#read-codex-sessions).
 
 A second command, `reverie exposure`, estimates which stored content later requests kept carrying. It is an estimate from saved history, not a measurement of what was sent. It reads OMP sessions only.
 

@@ -71,6 +71,8 @@ pub(crate) enum Event {
         outcome: Outcome,
         /// Digest of what a read returned. None when it cannot be compared.
         content: Option<Key>,
+        /// For a shell command, those the shell said it could not find.
+        missing: Vec<Key>,
     },
     Other,
 }
@@ -136,6 +138,8 @@ pub(crate) struct Action {
     /// Digest of what a failed command printed and its exit code. None if it printed
     /// nothing.
     pub message: Option<Key>,
+    /// Commands the shell said it could not find.
+    pub missing: Vec<Key>,
 }
 
 #[derive(Default)]

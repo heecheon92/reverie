@@ -355,9 +355,26 @@ pub struct Pair {
     pub same_content: Option<bool>,
 }
 
+/// A result in any of the selected sessions.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub session: String,
+    pub result: usize,
+    /// The harness recorded the whole command as successful.
+    pub succeeded: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Finding {
+    /// The shell could not find the same command in at least two results.
+    MissingCommand {
+        sessions: usize,
+        /// Results recorded as successful, which hide that something did not run.
+        succeeded: usize,
+        evidence: Vec<Place>,
+    },
     RepeatedRead {
         session: String,
         evidence: Vec<Pair>,
@@ -386,6 +403,7 @@ pub enum Finding {
 impl Finding {
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::MissingCommand { .. } => "missingCommand",
             Self::RepeatedRead { .. } => "repeatedRead",
             Self::RecurringBashError { .. } => "recurringBashError",
             Self::RecurringScriptError { .. } => "recurringScriptError",
@@ -395,6 +413,9 @@ impl Finding {
 
     pub fn suggestion(&self) -> &'static str {
         match self {
+            Self::MissingCommand { .. } => {
+                "Check whether the command is installed and can be found from the agent's shell. Where the result was recorded as successful, check what did not run."
+            }
             Self::RepeatedRead { .. } => {
                 "Start with repeats that returned the same content. If neither compaction nor a deliberate recheck explains them, try reusing the earlier result."
             }

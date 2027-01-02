@@ -889,3 +889,33 @@ fn the_cli_finds_the_codex_home_and_rejects_what_it_cannot_do() {
         assert_eq!(report.diagnostics.rejected_files, 1);
     }
 }
+
+#[test]
+fn a_command_the_shell_cannot_find_is_read_from_every_kind_of_output() {
+    let gone = "zsh:1: command not found: private-tool";
+    let wrapper = json!({"output":format!("{gone}\ndone"), "metadata":{"exit_code":0}});
+    let records = [
+        header("a", json!({})),
+        call("c1", "exec_command", json!({"cmd":"private 1"})),
+        output(
+            "c1",
+            &format!("Process exited with code 127\nOutput:\n{gone}\n"),
+        ),
+        call("c2", "shell", json!({"command":["private 2"]})),
+        output("c2", &wrapper.to_string()),
+        line(
+            "event_msg",
+            json!({"type":"item_completed", "item":{"type":"CommandExecution", "id":"n1",
+                "command":["private 3"], "cwd":"/private", "status":"completed", "exit_code":0,
+                "aggregated_output":format!("{gone}\n")}}),
+        ),
+    ];
+    let report = run(home(&[("a", &records)]).path(), Default::default());
+    assert_eq!(
+        json!(report.findings),
+        json!([{"kind":"missingCommand", "sessions":1, "succeeded":2, "evidence":[
+            {"session":"S1", "result":3, "succeeded":false},
+            {"session":"S1", "result":5, "succeeded":true},
+            {"session":"S1", "result":6, "succeeded":true}]}])
+    );
+}

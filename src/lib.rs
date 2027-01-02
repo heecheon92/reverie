@@ -25,6 +25,7 @@ mod parallel;
 mod report;
 mod requests;
 mod session;
+mod shell;
 
 use adapter::{Adapter, Replay, Transcript};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -195,6 +196,7 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
     };
     let mut seen = HashSet::new();
     let mut log = requests::Log::default();
+    let mut missing = analyze::Missing::default();
     let models = by.contains(&GroupBy::Model);
     let since = range.as_ref().map(|r| *r.start());
     // A subagent can have activity even if its parent is unreadable or outside the window.
@@ -244,9 +246,10 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
         d.parent_sessions += usize::from(session.parent);
         let alias = format!("S{number}");
         let events = session.records.into_iter().map(|r| (r.line, r.event));
-        analyze::analyze(events, &alias, &mut report);
-        analyze::analyze_scripts(&session.actions, &alias, &mut report);
+        analyze::analyze(events, &alias, &mut missing, &mut report);
+        analyze::analyze_scripts(&session.actions, &alias, &mut missing, &mut report);
     });
+    missing.report(&mut report);
     // Read after every selected session, so history a subagent copied stays with
     // the original and the main numbers never depend on subagents.
     if let Some(mut scan) = subagents.scan() {

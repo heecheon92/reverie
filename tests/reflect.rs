@@ -500,3 +500,26 @@ fn iso_minute_precision_offsets_and_normalization_match_the_reference() {
     assert_eq!(report.summary.auxiliary_calls, 4);
     assert_eq!(report.diagnostics.missing_timestamp, 2);
 }
+
+#[test]
+fn a_command_the_shell_cannot_find_counts_once_per_result_across_sessions() {
+    let gone = json!({"type":"text", "text":"bash: line 1: private-tool: command not found"});
+    let ran = |id: &str, tool: &str, error: bool| {
+        message(
+            json!({"role":"toolResult", "toolCallId":id, "toolName":tool, "isError":error,
+            "content":[gone, gone]}),
+        )
+    };
+    let (_dir, opts) = history(&[
+        &[header(), ran("a", "bash", true), ran("b", "read", false)],
+        &[header(), ran("c", "bash", false)],
+    ]);
+    let r = reflect(&opts).unwrap();
+    assert_eq!(
+        json!(r.findings),
+        json!([{"kind":"missingCommand", "sessions":2, "succeeded":1, "evidence":[
+            {"session":"S1", "result":2, "succeeded":false},
+            {"session":"S2", "result":2, "succeeded":true}]}])
+    );
+    assert!(!format_report(&r).contains("private"));
+}

@@ -1,9 +1,42 @@
 use crate::{
-    Finding, Pair, Report,
+    Finding, Pair, Place, Report,
     session::{Action, Call, Event, Key, Outcome, ToolKind},
 };
 use indexmap::IndexMap;
 use std::collections::HashMap;
+
+/// Results in which the shell could not find a command, by that command. Unlike other
+/// findings this spans sessions, because a broken setup affects all of them.
+#[derive(Default)]
+pub(crate) struct Missing(IndexMap<Key, Vec<Place>>);
+
+impl Missing {
+    fn add(&mut self, commands: &[Key], session: &str, result: usize, outcome: &Outcome) {
+        // One result can hold the same message in several blocks.
+        for (i, command) in commands.iter().enumerate() {
+            if !commands[..i].contains(command) {
+                self.0.entry(*command).or_default().push(Place {
+                    session: session.into(),
+                    result,
+                    succeeded: *outcome == Outcome::Success,
+                });
+            }
+        }
+    }
+
+    /// One result is often a word that a script ran by accident.
+    pub fn report(self, report: &mut Report) {
+        for evidence in self.0.into_values().filter(|v| v.len() >= 2) {
+            // Sessions come one after another.
+            let sessions = evidence.chunk_by(|a, b| a.session == b.session).count();
+            report.findings.push(Finding::MissingCommand {
+                sessions,
+                succeeded: evidence.iter().filter(|place| place.succeeded).count(),
+                evidence,
+            });
+        }
+    }
+}
 
 #[derive(Default)]
 struct Attempts {
@@ -19,7 +52,12 @@ struct Attempts {
 /// Actions inside scripts never add to the summary, which covers what the model called
 /// and saw. A script can retry in a loop without the model deciding anything in
 /// between, so a failure recurs only if another script meets it again.
-pub(crate) fn analyze_scripts(actions: &[Action], session: &str, report: &mut Report) {
+pub(crate) fn analyze_scripts(
+    actions: &[Action],
+    session: &str,
+    missing: &mut Missing,
+    report: &mut Report,
+) {
     if actions.is_empty() {
         return;
     }
@@ -31,6 +69,7 @@ pub(crate) fn analyze_scripts(actions: &[Action], session: &str, report: &mut Re
             continue;
         }
         s.commands += 1;
+        missing.add(&action.missing, session, action.result, &action.outcome);
         match action.outcome {
             Outcome::Success => {}
             Outcome::Error => s.errors += 1,
@@ -73,6 +112,7 @@ pub(crate) fn analyze_scripts(actions: &[Action], session: &str, report: &mut Re
 pub(crate) fn analyze(
     events: impl Iterator<Item = (usize, Event)>,
     session: &str,
+    missing: &mut Missing,
     report: &mut Report,
 ) {
     let s = &mut report.summary;
@@ -109,7 +149,9 @@ pub(crate) fn analyze(
                 bytes,
                 outcome,
                 content,
+                missing: commands,
             } => {
+                missing.add(&commands, session, line, &outcome);
                 s.tool_results += 1;
                 d.unknown_outcomes += usize::from(outcome == Outcome::Unknown);
                 if let Some(bytes) = bytes {

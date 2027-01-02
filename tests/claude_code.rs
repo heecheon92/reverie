@@ -35,6 +35,11 @@ fn result(id: &str, content: Value, error: bool) -> Value {
             {"type":"tool_result", "tool_use_id":id, "content":content, "is_error":error}]}})
 }
 
+fn said_by_user() -> Value {
+    json!({"type":"user", "uuid":"said", "timestamp":RECENT, "sessionId":"s",
+        "message":{"role":"user", "content":"private words"}})
+}
+
 fn compaction(id: &str) -> Value {
     json!({"type":"system", "subtype":"compact_boundary", "uuid":id, "timestamp":RECENT,
         "sessionId":"s", "compactMetadata":{"trigger":"auto", "preTokens":9}})
@@ -790,4 +795,62 @@ fn the_cli_finds_the_active_projects_and_explains_what_it_cannot_do() {
     assert_eq!(status, Some(2));
     assert!(error.contains("Claude Code projects directory"));
     assert!(!error.contains("private"));
+}
+
+#[test]
+fn a_command_the_shell_cannot_find_is_reported_even_after_a_success() {
+    let run_bash = |id: &str, text: &str, error: bool| {
+        [
+            response(
+                id,
+                call(id, "Bash", json!({"command":format!("private {id}")})),
+                usage(1, 9, 0, 1),
+            ),
+            result(id, json!(text), error),
+        ]
+    };
+    let gone = "zsh:1: command not found: private-tool";
+    let mut first = Vec::new();
+    first.extend(run_bash("t1", &format!("Exit code 127\n{gone}"), true));
+    // A pipe hides the failure. The same message twice is still one result.
+    first.extend(run_bash("t2", &format!("{gone}\n{gone}\ndone"), false));
+    // Text that quotes the message, and a command that is missing only once.
+    first.extend(run_bash("t3", &format!("private.md:12:{gone}"), false));
+    first.extend(run_bash(
+        "t4",
+        "bash: private-once: command not found",
+        false,
+    ));
+    // Another tool can show the message in a file.
+    first.push(response(
+        "t5",
+        call("t5", "Read", json!({"file_path":"/private/log"})),
+        usage(1, 9, 0, 1),
+    ));
+    first.push(result("t5", json!(gone), false));
+    // Inside a script the output of a success is only in the details.
+    let inside = run_bash("v1", "", false).map(|r| with(r, "isVirtual", json!(true)));
+    let [made, returned] = inside;
+    let detail =
+        json!({"stdout":"", "stderr":"/private/run.sh: line 3: private-tool: command not found\n"});
+    let second = [
+        made,
+        with(returned, "toolUseResult", detail),
+        said_by_user(),
+    ];
+    let report = run(
+        &project(&[("a.jsonl", &first), ("b.jsonl", &second)]),
+        Default::default(),
+    );
+    let data = json!(report);
+    assert_eq!(
+        data["findings"],
+        json!([{"kind":"missingCommand", "sessions":2, "succeeded":2, "evidence":[
+            {"session":"S1", "result":2, "succeeded":false},
+            {"session":"S1", "result":4, "succeeded":true},
+            {"session":"S2", "result":2, "succeeded":true}]}])
+    );
+    let text = format_report(&report);
+    assert!(text.contains("3 results, 2 recorded as successful · Sessions 2 · S1:2, S1:4, S2:2"));
+    assert!(!(text + &data.to_string()).contains("private"));
 }

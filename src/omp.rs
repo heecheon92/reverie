@@ -11,6 +11,7 @@ use crate::{
     history::History,
     jsonl::{Line, Lines, Object, counter, get, id},
     session::{Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
+    shell::missing_commands,
 };
 use chrono::DateTime;
 use serde_json::{Value, value::RawValue};
@@ -304,7 +305,9 @@ fn message(line: usize, msg: &Object, malformed: &mut usize) -> Option<Event> {
         }
         "toolResult" => {
             let name = id(msg, "toolName")?;
+            let tool = tool_kind(&name);
             let mut bytes = None;
+            let mut missing = Vec::new();
             if let Some(blocks) = get::<Vec<&RawValue>>(msg, "content") {
                 for raw in blocks {
                     let Ok(block) = serde_json::from_str::<Object>(raw.get()) else {
@@ -314,6 +317,9 @@ fn message(line: usize, msg: &Object, malformed: &mut usize) -> Option<Event> {
                         && let Some(text) = get::<String>(&block, "text")
                     {
                         *bytes.get_or_insert(0) += text.len() as u64;
+                        if tool == ToolKind::Shell {
+                            missing.extend(missing_commands(&text));
+                        }
                     }
                 }
             }
@@ -321,7 +327,8 @@ fn message(line: usize, msg: &Object, malformed: &mut usize) -> Option<Event> {
                 id: id(msg, "toolCallId")?,
                 outcome: outcome(&name, msg),
                 content: (name == "read").then(|| read_content(msg)).flatten(),
-                tool: tool_kind(&name),
+                tool,
+                missing,
                 bytes,
                 name,
             })

@@ -28,6 +28,7 @@ fn count(evidence: &[Pair], same: bool) -> usize {
 // last even if the error stayed the same.
 fn score(f: &Finding) -> (u64, usize, usize) {
     match f {
+        Finding::MissingCommand { evidence, .. } => (0, 0, evidence.len()),
         Finding::LargeOutput { bytes, .. } => (*bytes, 0, 0),
         Finding::RecurringBashError { evidence, .. } => (0, 0, evidence.len()),
         Finding::RecurringScriptError {
@@ -78,6 +79,25 @@ fn pairs(evidence: &[Pair]) -> String {
 
 fn evidence(f: &Finding) -> String {
     match f {
+        Finding::MissingCommand {
+            sessions,
+            succeeded,
+            evidence,
+        } => {
+            let shown: Vec<_> = evidence
+                .iter()
+                .take(4)
+                .map(|place| format!("{}:{}", place.session, place.result))
+                .collect();
+            let more = if evidence.len() > 4 { ", …" } else { "" };
+            format!(
+                "{} results, {} recorded as successful · Sessions {} · {}{more}",
+                number(evidence.len()),
+                number(succeeded),
+                number(sessions),
+                shown.join(", ")
+            )
+        }
         Finding::RecurringScriptError {
             session,
             failures,
@@ -552,6 +572,7 @@ pub fn format_report(report: &Report) -> String {
             "Worth checking · evidence uses call→result or result line numbers".into(),
         ]);
         for (kind, label) in [
+            ("missingCommand", "Commands the shell could not find"),
             ("repeatedRead", "Repeated reads"),
             ("recurringBashError", "Recurring bash errors"),
             ("recurringScriptError", "Recurring errors inside scripts"),
