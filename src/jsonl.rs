@@ -34,6 +34,13 @@ pub(crate) fn id(obj: &Object, name: &str) -> Option<String> {
     get::<String>(obj, name).filter(|s| !s.is_empty())
 }
 
+/// A whole, non-negative number that JSON consumers can represent exactly.
+pub(crate) fn counter(obj: &Object, name: &str) -> Option<u64> {
+    get::<f64>(obj, name)
+        .filter(|n| n.fract() == 0.0 && (0.0..=crate::MAX_SAFE_INTEGER as f64).contains(n))
+        .map(|n| n as u64)
+}
+
 // Limit the allocation even if a damaged journal has no line breaks.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 

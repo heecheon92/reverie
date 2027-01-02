@@ -2,7 +2,7 @@
 use crate::{
     ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests,
     Subagents, Window, iso,
-    session::{Request, Session},
+    session::{Compaction, Request, Session},
 };
 use chrono::DateTime;
 use indexmap::IndexMap;
@@ -12,7 +12,7 @@ use std::{cmp::Reverse, collections::HashSet};
 #[derive(Default)]
 pub(crate) struct Log {
     pub requests: Vec<(usize, Option<i64>, Request)>,
-    pub compactions: Vec<(usize, Option<i64>)>,
+    pub compactions: Vec<(usize, Compaction)>,
     /// None when the selected sessions have no subagent files.
     pub subagents: Option<Vec<SubagentRequest>>,
 }
@@ -87,7 +87,7 @@ impl Log {
                 .filter_map(|record| Some((number, record.time, record.request.take()?))),
         );
         self.compactions
-            .extend(session.compactions.iter().map(|(_, time)| (number, *time)));
+            .extend(session.compactions.drain(..).map(|c| (number, c)));
     }
 
     pub fn summarize(&self, threshold: Option<u64>) -> Requests {
@@ -183,13 +183,11 @@ impl Log {
                 None => ungrouped += 1,
             }
         }
-        // A compaction entry names no model, so it cannot be split by one.
-        if !models {
-            for (session, time) in &self.compactions {
-                match key(*session, *time, None) {
-                    Some(key) => groups.entry(key).or_default().compactions += 1,
-                    None => ungrouped += 1,
-                }
+        for (session, compaction) in &self.compactions {
+            let model = models.then(|| compaction.model.as_deref().unwrap_or("unknown"));
+            match key(*session, compaction.time, model) {
+                Some(key) => groups.entry(key).or_default().compactions += 1,
+                None => ungrouped += 1,
             }
         }
         let order = |k: &Key, m: &Members| {
@@ -230,7 +228,7 @@ impl Log {
                     subagents,
                     main,
                     side,
-                    compactions: (!models).then_some(members.compactions),
+                    compactions: members.compactions,
                 })
             })
             .collect::<Result<_, InputError>>()?;

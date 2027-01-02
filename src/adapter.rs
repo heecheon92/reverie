@@ -18,11 +18,20 @@ pub(crate) struct Discovery {
     pub unreadable_directories: usize,
 }
 
+/// A file that holds requests made on behalf of a selected session.
+pub(crate) struct Transcript {
+    pub path: PathBuf,
+    /// The index of its top-level session in the selected sources.
+    pub top: usize,
+    /// None for a subagent. Otherwise a name from the adapter's fixed list for a side
+    /// task of the session itself, whose requests are side requests.
+    pub purpose: Option<&'static str>,
+}
+
 /// Transcripts of the subagents the selected sessions started, at any depth.
 #[derive(Default)]
 pub(crate) struct Subagents {
-    /// Each path and the index of its top-level session in the selected sources.
-    pub files: Vec<(PathBuf, usize)>,
+    pub files: Vec<Transcript>,
     /// Found but last modified before the time of interest, so not in `files`.
     pub unmodified: usize,
     pub advisors: usize,
@@ -61,13 +70,18 @@ pub(crate) trait Adapter: Sync {
 
     /// Return selected records in line order. Merge repeated lines for one request
     /// within a file, normalize its counters and context, and keep models only on request.
+    /// `subagent` is true for files that came from `subagents`.
     fn read_session(
         &self,
         path: &Path,
         range: Option<&RangeInclusive<i64>>,
         models: bool,
+        subagent: bool,
     ) -> io::Result<Option<Session>>;
+}
 
+/// An adapter for a harness whose files say enough to rebuild each request's context.
+pub(crate) trait Replay: Adapter {
     /// Translate the entire file into context changes for replay.
     fn read_history(&self, path: &Path) -> io::Result<Option<History>>;
 }

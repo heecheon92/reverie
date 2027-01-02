@@ -10,6 +10,7 @@ fn is_zero(n: &usize) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub schema_version: u8,
+    pub harness: Harness,
     pub window: Option<Window>,
     pub large_output_bytes: u64,
     pub scan: Scan,
@@ -26,6 +27,15 @@ pub struct Report {
     pub suggestions: IndexMap<&'static str, &'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<IndexMap<String, String>>,
+}
+
+/// The program that wrote the session files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Harness {
+    #[default]
+    Omp,
+    ClaudeCode,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,8 +135,8 @@ impl Usage {
     }
 }
 
-/// Recorded model requests. An assistant message is a main request and a
-/// `model_usage` record is a side request.
+/// Recorded model requests. Main requests advance the conversation. Side requests are
+/// other calls the harness made for it. Those it does not record are missing.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Requests {
@@ -182,7 +192,7 @@ pub struct ContextStats {
     pub over_threshold: Option<usize>,
 }
 
-/// US dollars as OMP estimated them from catalog prices. Not a bill.
+/// US dollars as the harness estimated them from list prices. Not a bill.
 #[derive(Debug, Default, Serialize)]
 pub struct CostMeasure {
     /// Unrounded until presentation. None if missing or the sum overflowed.
@@ -271,8 +281,9 @@ pub struct Group {
     pub model: Option<String>,
     pub main: RequestStats,
     pub side: RequestStats,
-    /// None when grouping by model, because compactions do not name one.
-    pub compactions: Option<usize>,
+    /// Under the model whose conversation was shortened, not the one that wrote the
+    /// summary.
+    pub compactions: usize,
     /// Under the session that started them, directly or through another subagent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Subagents>,
@@ -293,6 +304,10 @@ pub struct Diagnostics {
     /// Entries already counted from an earlier file. JSON omits zero.
     #[serde(skip_serializing_if = "is_zero")]
     pub copied_entries_skipped: usize,
+    /// Tool calls made inside a script, whose results the model did not see. JSON
+    /// omits zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub script_calls_skipped: usize,
     pub unmatched_calls: usize,
     pub unmatched_results: usize,
     pub unknown_outcomes: usize,

@@ -198,19 +198,59 @@ fn week_and_model_together_separate_a_change_in_model_mix() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        costs(vec![GroupBy::Week]),
-        [(None, 3.0, Some(0)), (None, 2.0, Some(1))]
-    );
+    assert_eq!(costs(vec![GroupBy::Week]), [(None, 3.0, 0), (None, 2.0, 1)]);
     let large = || Some("example/large".to_owned());
     let small = || Some("example/small".to_owned());
     assert_eq!(
         costs(vec![GroupBy::Week, GroupBy::Model]),
         [
-            (large(), 4.0, None),
-            (small(), 1.0, None),
-            (small(), 1.0, None),
-            (large(), 4.0, None),
+            (large(), 4.0, 0),
+            (small(), 1.0, 0),
+            (small(), 1.0, 1),
+            (large(), 4.0, 0),
+        ]
+    );
+}
+
+#[test]
+fn compactions_belong_to_the_model_whose_conversation_they_shortened() {
+    let compaction = |id| json!({"type":"compaction", "id":id, "timestamp":NOW});
+    let first = [
+        compaction("before any request"),
+        // Outside the window, but still the conversation the next one shortened.
+        main_request("2026-02-01T00:00:00Z", "large", usage(900, 0, 0, 1.0)),
+        // The model that wrote the summary and a failed call do not own it.
+        side_request("compaction:remote", usage(900, 0, 0, 1.0)),
+        main_request(NOW, "failed", usage(0, 0, 0, 0.0)),
+        compaction("large"),
+        main_request(NOW, "other", usage(10, 0, 0, 1.0)),
+        compaction("other"),
+    ];
+    let report = run(
+        &[&first],
+        ReflectOptions {
+            last: Some("7d".into()),
+            group_by: vec![GroupBy::Model],
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.requests.compactions, 3);
+    let mut rows: Vec<_> = report
+        .groups
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| (row.model.unwrap(), row.compactions))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("example/failed".to_owned(), 0),
+            ("example/large".to_owned(), 1),
+            ("example/other".to_owned(), 1),
+            ("example/small".to_owned(), 0),
+            ("unknown".to_owned(), 1),
         ]
     );
 }
@@ -237,7 +277,7 @@ fn compactions_survive_without_message_activity_and_count_once_across_copies() {
         assert_eq!(r.requests.compactions, 1);
         assert!(format_report(&r).contains("Compactions 1"));
         let rows = r.groups.unwrap().rows;
-        let row = rows.iter().find(|row| row.compactions == Some(1)).unwrap();
+        let row = rows.iter().find(|row| row.compactions == 1).unwrap();
         assert_eq!(row.session.as_deref(), Some("S1"));
         assert!(r.sources.unwrap().contains_key("S1"));
         assert_eq!(r.summary.sessions, r.requests.side.requests);

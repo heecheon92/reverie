@@ -4,9 +4,9 @@ Local retrospectives for coding agents.
 
 Reverie looks back at coding sessions to find changes worth testing in the agent's instructions, context, tools and workflow. The long-term aim is to improve the harness while keeping the model interchangeable and the developer in control.
 
-**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process.
+**v0.1 · Observe** is a standalone native CLI and reusable Rust library for Oh My Pi (OMP) session files. It shows repeated read requests, recurring bash tool errors, large inline outputs, reported token usage and context size per model request. Each finding points back to evidence in the original file. Analysis runs offline without an LLM, database, agent extension or running OMP process. `reflect` can also read [Claude Code sessions](#read-claude-code-sessions).
 
-A second command, `reverie exposure`, estimates which stored content later requests kept carrying. It is an estimate from saved history, not a measurement of what was sent.
+A second command, `reverie exposure`, estimates which stored content later requests kept carrying. It is an estimate from saved history, not a measurement of what was sent. It reads OMP sessions only.
 
 ## Try it with synthetic data
 
@@ -44,7 +44,7 @@ reverie exposure --last 7d --json
 reverie --help
 ```
 
-Both commands accept the first five options. The last three belong to `reflect`, and `exposure` rejects them.
+Both commands accept the first five options. The other four belong to `reflect`. `exposure` rejects them, except `--harness omp`.
 
 | Option | Effect |
 | --- | --- |
@@ -53,6 +53,7 @@ Both commands accept the first five options. The last three belong to `reflect`,
 | `--last 7d` | Select events within a rolling window, in days or hours. Default is all dates. |
 | `--json` | Include every finding or element and structured coverage counts. |
 | `--show-sources` | Include private relative filenames to map S numbers to files. |
+| `--harness NAME` | `reflect` only. Whose sessions to read, `omp` or `claude-code`. Default is `omp`. |
 | `--large-output-bytes N` | `reflect` only. Flag inline text at or above N UTF-8 bytes. Default is 16,384. |
 | `--context-threshold N` | `reflect` only. Also count requests whose context is above N tokens. There is no default, because a useful limit depends on the model and setup. |
 | `--group-by LIST` | `reflect` only. Add request statistics by `week`, `session` or `model`. Join them with commas to combine, as in `week,model`. Grouping by model shows the recorded provider and model names. |
@@ -71,6 +72,24 @@ To save a report while working in this checkout, use the ignored `.reverie/` dir
 mkdir -p .reverie
 reverie reflect --last 7d --json > .reverie/report.json
 ```
+
+## Read Claude Code sessions
+
+OMP is the default. Add `--harness claude-code` to `reflect` to read Claude Code's transcripts instead. Without `--sessions`, Reverie reads `$CLAUDE_CONFIG_DIR/projects` if that variable is set and `~/.claude/projects` otherwise.
+
+```sh
+reverie reflect --harness claude-code --last 7d
+reverie reflect --harness claude-code --sessions /path/to/project-directory --group-by week,model
+```
+
+Four things differ from an OMP report.
+
+- **Cost is usually missing.** Current Claude Code versions record no cost per request, and Reverie does not estimate prices. The report shows the cost as unavailable, never as zero.
+- **Side requests are incomplete.** Claude Code does not save its background requests for titles, suggestions and most other tasks, so the side count is a lower bound.
+- **Tool calls inside a script are not analyzed.** When Claude works through its REPL tool, the script gets the results of its calls, not the model. The report counts these calls under Coverage.
+- **`exposure` is not available.** `reverie exposure --harness claude-code` stops with `exposure reads OMP sessions only.`
+
+Claude Code's transcript format is undocumented and can change with any release. The adapter has been checked against real sessions on one machine. [Reading Claude Code history](docs/claude-code.md) lists what is read, the source for each shape and what is missing.
 
 ## Use the library
 
@@ -100,6 +119,6 @@ For callers in other languages, use the CLI with `--json`. The [migration record
 - [Decisions and roadmap](docs/decisions.md) explains the principles, working choices and gates for changing them.
 - [Observe reference](docs/observe.md) defines the metrics, limitations and local validation procedure.
 - [Context exposure reference](docs/exposure.md) defines the exposure estimate, how replay works and its known errors.
-- [OMP source investigation](docs/omp.md) and [research comparison](docs/research.md) record the evidence behind the design.
+- [OMP source investigation](docs/omp.md), [Claude Code format notes](docs/claude-code.md) and [research comparison](docs/research.md) record the evidence behind the design.
 
-The prototype has been checked against synthetic tests and two upstream OMP histories. Personal usefulness still needs a trial on the developer's own machine. Somnia, the proposed optimization engine, belongs to a later milestone.
+The prototype has been checked against synthetic tests and two upstream OMP histories. The Claude Code adapter has been checked against synthetic tests only. Personal usefulness still needs a trial on the developer's own machine. Somnia, the proposed optimization engine, belongs to a later milestone.

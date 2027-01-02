@@ -7,10 +7,10 @@ mod history;
 
 use crate::{
     InputError,
-    adapter::{Adapter, Discovery, Source, Subagents},
+    adapter::{Adapter, Discovery, Replay, Source, Subagents},
     history::History,
-    jsonl::{Line, Lines, Object, get, id},
-    session::{Call, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
+    jsonl::{Line, Lines, Object, counter, get, id},
+    session::{Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
 };
 use chrono::DateTime;
 use serde_json::{Value, value::RawValue};
@@ -25,7 +25,8 @@ impl Adapter for Omp {
         sessions: Option<&Path>,
         exclude: &[String],
     ) -> Result<Discovery, InputError> {
-        discover::discover(sessions, exclude)
+        let root = sessions.map_or_else(discover::default_root, |path| Ok(path.into()))?;
+        crate::discover::discover(root, exclude, discover::INVALID_ROOT)
     }
 
     fn subagents(&self, selected: &[Source], since: Option<i64>) -> Subagents {
@@ -41,10 +42,13 @@ impl Adapter for Omp {
         path: &Path,
         range: Option<&RangeInclusive<i64>>,
         models: bool,
+        _subagent: bool,
     ) -> io::Result<Option<Session>> {
         read_session(path, range, models)
     }
+}
 
+impl Replay for Omp {
     fn read_history(&self, path: &Path) -> io::Result<Option<History>> {
         history::read_history(path)
     }
@@ -155,24 +159,13 @@ fn tokens(record: &Object) -> Tokens {
     let Some(usage) = get::<Object>(record, "usage") else {
         return Tokens::default();
     };
-    let counter = |k| {
-        get::<f64>(&usage, k)
-            .filter(|n| n.fract() == 0.0 && (0.0..=crate::MAX_SAFE_INTEGER as f64).contains(n))
-            .map(|n| n as u64)
-    };
     Tokens {
-        uncached_input: counter("input"),
-        output: counter("output"),
-        cache_read: counter("cacheRead"),
-        cache_write: counter("cacheWrite"),
-        total: counter("totalTokens"),
+        uncached_input: counter(&usage, "input"),
+        output: counter(&usage, "output"),
+        cache_read: counter(&usage, "cacheRead"),
+        cache_write: counter(&usage, "cacheWrite"),
+        total: counter(&usage, "totalTokens"),
     }
-}
-
-// All three counters are needed, and a call that failed early or a local helper
-// reports only zeros. Neither says how large the context was.
-fn context(usage: &Tokens) -> Option<u64> {
-    Some(usage.uncached_input? + usage.cache_read? + usage.cache_write?).filter(|n| *n > 0)
 }
 
 fn cost(record: &Object) -> Option<f64> {
@@ -277,7 +270,7 @@ fn outcome(name: &str, msg: &Object) -> Outcome {
     }
 }
 
-fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
+fn message(line: usize, msg: &Object, malformed: &mut usize) -> Option<Event> {
     match id(msg, "role")?.as_str() {
         "assistant" => {
             let mut calls = Vec::new();
@@ -291,7 +284,12 @@ fn message(msg: &Object, malformed: &mut usize) -> Option<Event> {
                     }
                     if let (Some(id), Some(name)) = (id(&block, "id"), id(&block, "name")) {
                         let key = comparison_key(&name, &block);
-                        calls.push(Call { id, name, key });
+                        calls.push(Call {
+                            line,
+                            id,
+                            name,
+                            key,
+                        });
                     } else {
                         *malformed += 1;
                     }
@@ -407,7 +405,17 @@ fn read_session(
     models: bool,
 ) -> io::Result<Option<Session>> {
     let mut session = Session::default();
+    let mut conversation = None;
     let journal = visit(path, |line, kind, entry, inherited| {
+        let msg = get::<Object>(entry, "message").unwrap_or_default();
+        // Include copied and unselected messages, which a later compaction can follow.
+        if models
+            && kind == "message"
+            && id(&msg, "role").as_deref() == Some("assistant")
+            && tokens(&msg).context().is_some()
+        {
+            conversation = model(&msg);
+        }
         if inherited {
             session.inherited += 1;
             return;
@@ -417,15 +425,18 @@ fn read_session(
         if kind == "compaction" {
             let time = timestamp(entry, &Object::new());
             if selected(time) {
-                session.compactions.push((entry_key(entry), time));
+                session.compactions.push(Compaction {
+                    key: entry_key(entry),
+                    time,
+                    model: conversation.clone(),
+                });
             }
             return;
         }
-        let msg = get::<Object>(entry, "message").unwrap_or_default();
         let mut malformed = 0;
         let event = match kind {
             "model_usage" => Event::Auxiliary(tokens(entry)),
-            "message" => match message(&msg, &mut malformed) {
+            "message" => match message(line, &msg, &mut malformed) {
                 Some(e) => e,
                 None => {
                     session.malformed += 1;
@@ -451,7 +462,7 @@ fn read_session(
         }
         .map(|(usage, record, purpose)| Request {
             purpose,
-            context: context(usage),
+            context: usage.context(),
             cost: cost(record),
             model: models.then(|| model(record)).flatten(),
         });

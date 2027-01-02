@@ -22,6 +22,14 @@ pub(crate) struct Tokens {
     pub total: Option<u64>,
 }
 
+impl Tokens {
+    /// All three input counters are needed, and a call that failed early or a local
+    /// helper reports only zeros. Neither says how large the context was.
+    pub fn context(&self) -> Option<u64> {
+        Some(self.uncached_input? + self.cache_read? + self.cache_write?).filter(|n| *n > 0)
+    }
+}
+
 /// What a tool does, whatever the harness calls it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ToolKind {
@@ -31,6 +39,8 @@ pub(crate) enum ToolKind {
 }
 
 pub(crate) struct Call {
+    /// Where the call itself is recorded, which can follow the start of its response.
+    pub line: usize,
     pub id: String,
     /// The harness's own tool name, used only to match a result to its call.
     pub name: String,
@@ -85,17 +95,29 @@ pub(crate) struct Record {
     pub malformed: usize,
 }
 
+/// A recorded event that shortened the conversation. Not activity on its own.
+pub(crate) struct Compaction {
+    pub key: Option<Key>,
+    pub time: Option<i64>,
+    /// The model of the last measured main request before it in the file, whose
+    /// context it shortened. Another model can have written the summary. Kept only
+    /// when grouping by model.
+    pub model: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub records: Vec<Record>,
-    /// Identity and time of selected compactions. They are not activity on their own.
-    pub compactions: Vec<(Option<Key>, Option<i64>)>,
+    pub compactions: Vec<Compaction>,
     pub has_activity: bool,
     pub parent: bool,
     pub malformed: usize,
     pub oversized: usize,
     pub inherited: usize,
     pub undated: usize,
+    /// Selected tool calls made by a script the model wrote. Only the script saw
+    /// their results, so they have no records.
+    pub script_calls: usize,
 }
 
 impl Session {
@@ -111,10 +133,10 @@ impl Session {
             true
         });
         self.compactions
-            .retain(|(key, _)| !key.is_some_and(|key| seen.contains(&key)));
+            .retain(|c| !c.key.is_some_and(|key| seen.contains(&key)));
         // Repeated identities within this file all count.
         seen.extend(self.records.iter().filter_map(|record| record.key));
-        seen.extend(self.compactions.iter().filter_map(|(key, _)| *key));
+        seen.extend(self.compactions.iter().filter_map(|c| c.key));
         before - self.records.len()
     }
 }

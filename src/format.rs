@@ -1,7 +1,8 @@
 pub(crate) mod exposure;
 
 use crate::{
-    CostMeasure, Finding, Group, Groups, Pair, Report, RequestStats, Requests, SubagentScan,
+    CostMeasure, Finding, Group, Groups, Harness, Pair, Report, RequestStats, Requests,
+    SubagentScan,
 };
 use std::cmp::Reverse;
 use std::fmt::{Display, Write};
@@ -261,7 +262,7 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
         if threshold.is_some() {
             cells.push(over(&row.main).unwrap_or_else(dash));
         }
-        cells.push(row.compactions.map_or_else(dash, number));
+        cells.push(number(row.compactions));
         let main = &row.main.recorded_cost;
         let amount = main.rounded_sum();
         cells.push(amount.map_or_else(dash, |sum| dollars(sum, 2)));
@@ -333,7 +334,10 @@ pub fn format_report(report: &Report) -> String {
     let scan = &report.scan;
     let u = &report.usage;
     let mut lines = vec![
-        "Reverie · OMP retrospective".into(),
+        match report.harness {
+            Harness::Omp => "Reverie · OMP retrospective".into(),
+            Harness::ClaudeCode => "Reverie · Claude Code retrospective".into(),
+        },
         match &report.window {
             Some(w) => format!("{} through {}", w.from, w.to),
             None => "All recorded dates".into(),
@@ -346,6 +350,7 @@ pub fn format_report(report: &Report) -> String {
     ];
     let has_records = s.sessions > 0
         || report.requests.compactions > 0
+        || report.requests.side.requests > 0
         || report
             .requests
             .subagents
@@ -405,6 +410,12 @@ pub fn format_report(report: &Report) -> String {
     }
     if has_records {
         lines.extend(request_lines(&report.requests));
+        if report.harness == Harness::ClaudeCode {
+            lines.push(
+                "Claude Code does not record most background requests, such as compaction and titles, and usually no cost per request."
+                    .into(),
+            );
+        }
         if let Some(groups) = &report.groups {
             lines.extend(group_lines(groups, report.requests.context_threshold));
         }
@@ -432,6 +443,10 @@ pub fn format_report(report: &Report) -> String {
         ),
         (d.inherited_entries_skipped, "inherited entries skipped"),
         (d.copied_entries_skipped, "copied entries skipped"),
+        (
+            d.script_calls_skipped,
+            "tool calls made inside scripts, not analyzed",
+        ),
         (d.unmatched_calls, "unmatched calls"),
         (d.unmatched_results, "unmatched results"),
         (d.unknown_outcomes, "unknown result outcomes"),

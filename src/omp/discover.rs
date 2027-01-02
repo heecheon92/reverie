@@ -1,15 +1,14 @@
 use crate::{
     InputError,
-    adapter::{Discovery, Source, Subagents},
-    jsonl::open_journal,
+    adapter::{Subagents, Transcript},
+    discover::untouched_since,
 };
 use std::{
-    collections::HashSet,
-    env, fs, io,
+    env, fs,
     path::{Path, PathBuf, absolute},
 };
 
-const INVALID_ROOT: InputError =
+pub(super) const INVALID_ROOT: InputError =
     InputError("Specify a readable OMP session directory or .jsonl file with --sessions.");
 
 fn valid_profile(name: &str) -> bool {
@@ -27,7 +26,7 @@ fn valid_profile(name: &str) -> bool {
 }
 
 // OMP 19.8.14 resolves a single active profile. Never merge histories.
-fn default_root() -> Result<PathBuf, InputError> {
+pub(super) fn default_root() -> Result<PathBuf, InputError> {
     let legacy = env::var_os("PI_PROFILE").unwrap_or_default();
     let active = env::var_os("OMP_PROFILE").unwrap_or_else(|| legacy.clone());
     let profile = active.to_string_lossy();
@@ -75,134 +74,9 @@ fn default_root() -> Result<PathBuf, InputError> {
     Ok(agent.join("sessions"))
 }
 
-fn valid_exclusion(name: &str) -> bool {
-    !matches!(name.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', ..])
-        && !name.contains(['\\', '*', '?', '\0'])
-        && name.split('/').count() <= 2
-        && name.split('/').all(|s| !matches!(s, "" | "." | ".."))
-}
-
-fn entries(dir: &Path) -> io::Result<(HashSet<String>, Vec<String>)> {
-    let mut files = HashSet::new();
-    let mut archived = HashSet::new();
-    let mut folders = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| io::ErrorKind::InvalidData)?;
-        if kind.is_dir() {
-            folders.push(name);
-        } else if kind.is_file() {
-            if name.ends_with(".jsonl") {
-                files.insert(name);
-            } else if let Some(stem) = name.strip_suffix(".jsonl.gz") {
-                archived.insert(stem.to_owned());
-            }
-        }
-    }
-    // OMP archives the parent but moves its child journals intact.
-    folders.retain(|name| !archived.contains(name));
-    Ok((files, folders))
-}
-
-fn scan_directory(
-    root: &Path,
-    ignored: &mut HashSet<&str>,
-    result: &mut Discovery,
-) -> Result<(), InputError> {
-    let (files, folders) = entries(root).map_err(|_| INVALID_ROOT)?;
-    for name in folders {
-        // A sibling foo.jsonl makes foo/ an artifact and child-session directory.
-        if files.contains(&format!("{name}.jsonl")) || ignored.remove(name.as_str()) {
-            continue;
-        }
-        let dir = root.join(&name);
-        let Ok((children, _)) = entries(&dir) else {
-            result.unreadable_directories += 1;
-            continue;
-        };
-        for file in children {
-            result.files.push(Source {
-                path: dir.join(&file),
-                relative: format!("{name}/{file}"),
-            });
-        }
-    }
-    for relative in files {
-        result.files.push(Source {
-            path: root.join(&relative),
-            relative,
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn discover(
-    sessions: Option<&Path>,
-    exclude: &[String],
-) -> Result<Discovery, InputError> {
-    if !exclude.iter().all(|s| valid_exclusion(s)) {
-        return Err(InputError(
-            "Use an exact root-relative project or file name with --exclude.",
-        ));
-    }
-    let mut ignored: HashSet<&str> = exclude.iter().map(String::as_str).collect();
-    let mut result = Discovery {
-        excluded: ignored.len(),
-        ..Discovery::default()
-    };
-    let root = match sessions {
-        Some(path) => path.to_owned(),
-        None => default_root()?,
-    };
-    // Remove a trailing slash so symlink_metadata checks the link itself.
-    let root: PathBuf = absolute(root)
-        .map_err(|_| INVALID_ROOT)?
-        .components()
-        .collect();
-    let info = fs::symlink_metadata(&root).map_err(|_| INVALID_ROOT)?;
-    if info.is_dir() {
-        scan_directory(&root, &mut ignored, &mut result)?;
-    } else if info.is_file() {
-        let name = root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| s.ends_with(".jsonl"))
-            .ok_or(INVALID_ROOT)?;
-        result.files.push(Source {
-            path: root.clone(),
-            relative: name.into(),
-        });
-    } else {
-        return Err(INVALID_ROOT);
-    }
-
-    result
-        .files
-        .retain(|file| !ignored.remove(file.relative.as_str()));
-    if !ignored.is_empty() {
-        return Err(InputError(
-            "An --exclude name did not match. No session files read. Check spelling and case.",
-        ));
-    }
-    if info.is_file() && !result.files.is_empty() {
-        open_journal(&root).map_err(|_| INVALID_ROOT)?;
-    }
-    // Preserve schema 1 source aliases, including non-BMP names.
-    result
-        .files
-        .sort_unstable_by(|a, b| a.relative.encode_utf16().cmp(b.relative.encode_utf16()));
-    Ok(result)
-}
-
 /// Look beside `session` by the rules of OMP's `listSubSessionFiles`. OMP appends
 /// to a transcript, so one last modified before `since` holds nothing later.
 pub(super) fn subagents(session: &Path, top: usize, since: Option<i64>, found: &mut Subagents) {
-    // Allow for coarse file times and clock corrections.
-    const MARGIN_MS: i64 = 86_400_000;
     let dir = session.with_extension("");
     // The leaf check keeps a symlinked directory from leading elsewhere.
     if !fs::symlink_metadata(&dir).is_ok_and(|info| info.is_dir()) {
@@ -243,14 +117,14 @@ pub(super) fn subagents(session: &Path, top: usize, since: Option<i64>, found: &
                 continue;
             }
             let path = dir.join(name);
-            let modified = fs::symlink_metadata(&path)
-                .and_then(|info| info.modified())
-                .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis());
-            let old = since.zip(modified.ok());
-            if old.is_some_and(|(since, modified)| modified.saturating_add(MARGIN_MS) < since) {
+            if untouched_since(&path, since) {
                 found.unmodified += 1;
             } else {
-                found.files.push((path.clone(), top));
+                found.files.push(Transcript {
+                    path: path.clone(),
+                    top,
+                    purpose: None,
+                });
             }
             // After its parent, which owns any history it copied.
             subagents(&path, top, since, found);

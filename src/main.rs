@@ -1,16 +1,18 @@
 use reverie::{
-    ExposureOptions, GroupBy, ReflectOptions, exposure, format_exposure, format_report, reflect,
+    ExposureOptions, GroupBy, Harness, ReflectOptions, exposure, format_exposure, format_report,
+    reflect,
 };
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-const HELP: &str = "Reverie · Observe Oh My Pi sessions locally
+const HELP: &str = "Reverie · Observe coding agent sessions locally
 
 Usage: reverie reflect [options]    Patterns, tokens and context per request
        reverie exposure [options]   Estimate which content later requests carried
 
-  --sessions PATH         OMP directory or one .jsonl file (default: active OMP data root)
+  --sessions PATH         Session directory or one .jsonl file (default: the harness's
+                          active data root)
   --exclude NAME          Skip a relative file or project directory, repeatable
   --last 7d               Rolling event window in days or hours (default: all dates)
   --json                  Print complete structured evidence
@@ -18,6 +20,8 @@ Usage: reverie reflect [options]    Patterns, tokens and context per request
   -h, --help              Show this help
 
 For reflect only
+  --harness NAME          Whose sessions to read, omp or claude-code (default: omp).
+                          exposure reads OMP sessions only
   --large-output-bytes N  Minimum inline text size in bytes (default: 16384)
   --context-threshold N   Also count requests above N context tokens
   --group-by LIST         Request statistics by week, session, model or a
@@ -88,6 +92,14 @@ fn parse(args: &[String]) -> Result<Option<(Command, bool)>, &'static str> {
             "--sessions" => options.sessions = Some(value()?.into()),
             "--exclude" => options.exclude.push(value()?.to_owned()),
             "--last" => options.last = Some(value()?.to_owned()),
+            "--harness" => {
+                options.harness = match value()? {
+                    "omp" => Harness::Omp,
+                    "claude-code" if reflect => Harness::ClaudeCode,
+                    "claude-code" => return Err("exposure reads OMP sessions only."),
+                    _ => return Err("--harness accepts omp or claude-code."),
+                };
+            }
             "--large-output-bytes" if reflect => raw_threshold = Some(value()?),
             "--context-threshold" if reflect => raw_context = Some(value()?),
             "--group-by" if reflect => {

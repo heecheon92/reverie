@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "harness": "omp",
   "window": null,
   "largeOutputBytes": 7,
   "scan": {

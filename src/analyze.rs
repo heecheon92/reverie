@@ -13,7 +13,7 @@ pub(crate) fn analyze(
 ) {
     let s = &mut report.summary;
     let d = &mut report.diagnostics;
-    let mut pending: HashMap<String, Option<(usize, Call)>> = HashMap::new();
+    let mut pending: HashMap<String, Option<Call>> = HashMap::new();
     // Keep the latest content digest per group to compare with the next read.
     let mut reads: IndexMap<Key, (Vec<Pair>, Option<Key>)> = IndexMap::new();
     let mut errors: IndexMap<Key, Vec<Pair>> = IndexMap::new();
@@ -35,7 +35,7 @@ pub(crate) fn analyze(
                     pending
                         .entry(call.id.clone())
                         .and_modify(|slot| *slot = None)
-                        .or_insert(Some((line, call)));
+                        .or_insert(Some(call));
                 }
             }
             Event::Result {
@@ -67,16 +67,16 @@ pub(crate) fn analyze(
                 s.bash_timeouts += usize::from(shell && outcome == Outcome::Timeout);
 
                 // Count the result even if the call fell outside the window.
-                let Some((start, call)) = pending
+                let Some(call) = pending
                     .get(&id)
                     .and_then(Option::as_ref)
-                    .filter(|(_, call)| call.name == name)
+                    .filter(|call| call.name == name)
                 else {
                     d.unmatched_results += 1;
                     continue;
                 };
                 let mut pair = Pair {
-                    call: *start,
+                    call: call.line,
                     result: line,
                     same_content: None,
                 };

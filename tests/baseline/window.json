@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "harness": "omp",
   "window": {
     "from": "2026-01-02T03:04:05.000Z",
     "to": "2026-01-02T04:04:05.000Z"

@@ -2,7 +2,7 @@
 //!
 //! This follows the parts of OMP's `buildSessionContext` that persisted records
 //! can support. docs/exposure.md lists what it leaves out.
-use super::{context, entry_key, model, timestamp, tokens, visit};
+use super::{entry_key, model, timestamp, tokens, visit};
 use crate::{
     history::{
         ASSISTANT, Action, Change, History, IMAGES, INJECTED, Keep, Node, Part, REASONING, Request,
@@ -413,7 +413,7 @@ fn request(record: &Object, msg: &Object, key: Option<Key>, inherited: bool) -> 
         key,
         time: timestamp(record, msg),
         inherited,
-        confirmed: context(&tokens(msg)).is_some(),
+        confirmed: tokens(msg).context().is_some(),
         model: model(msg),
         native: id(msg, "provider").filter(|_| responses),
         conversation_tokens: prompt

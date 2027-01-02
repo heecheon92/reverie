@@ -1,4 +1,4 @@
-//! Read-only, local Oh My Pi retrospectives.
+//! Read-only, local retrospectives of coding agent sessions.
 //!
 //! ```
 //! use reverie::{ReflectOptions, reflect, format_report};
@@ -13,6 +13,8 @@
 //! ```
 mod adapter;
 mod analyze;
+mod claude_code;
+mod discover;
 mod exposure;
 mod format;
 mod history;
@@ -23,11 +25,12 @@ mod report;
 mod requests;
 mod session;
 
-use adapter::Adapter;
+use adapter::{Adapter, Replay, Transcript};
 use chrono::{DateTime, SecondsFormat, Utc};
 use exposure::Collector;
 use indexmap::IndexMap;
 use requests::SubagentRequest;
+use session::Event;
 use std::{collections::HashSet, fmt, ops::RangeInclusive, path::PathBuf, time::SystemTime};
 
 pub use exposure::*;
@@ -39,7 +42,8 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 #[derive(Debug)]
 pub struct ReflectOptions {
-    /// A local file or directory. None selects the active OMP data root.
+    pub harness: Harness,
+    /// A local file or directory. None selects the harness's active data root.
     pub sessions: Option<PathBuf>,
     pub exclude: Vec<String>,
     /// A rolling event window, e.g. "7d" or "24h". None includes all dates.
@@ -59,6 +63,7 @@ pub struct ReflectOptions {
 impl Default for ReflectOptions {
     fn default() -> Self {
         Self {
+            harness: Harness::default(),
             sessions: None,
             exclude: Vec::new(),
             last: None,
@@ -135,13 +140,16 @@ impl Selection {
     }
 }
 
-fn adapter() -> impl Adapter {
-    omp::Omp
-}
-
 /// Scan a selection synchronously. Inspect scan and diagnostics for incomplete coverage.
 /// No model calls, writes, agent activation or persistent index.
 pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
+    match options.harness {
+        Harness::Omp => reflect_with(&omp::Omp, options),
+        Harness::ClaudeCode => reflect_with(&claude_code::ClaudeCode, options),
+    }
+}
+
+fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Report, InputError> {
     let Selection { end, range, window } = Selection::new(options.last.as_deref(), options.now_ms)?;
     if !(1..=MAX_SAFE_INTEGER).contains(&options.large_output_bytes) {
         return Err(InputError(
@@ -160,10 +168,10 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     if (1..by.len()).any(|i| by[..i].contains(&by[i])) {
         return Err(InputError("--group-by accepts each dimension once."));
     }
-    let adapter = adapter();
     let found = adapter.discover(options.sessions.as_deref(), &options.exclude)?;
     let mut report = Report {
         schema_version: 1,
+        harness: options.harness,
         window,
         large_output_bytes: options.large_output_bytes,
         scan: Scan {
@@ -188,8 +196,9 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     let since = range.as_ref().map(|r| *r.start());
     // A subagent can have activity even if its parent is unreadable or outside the window.
     let subagents = adapter.subagents(&found.files, since);
-    let read = |path: &PathBuf| adapter.read_session(path, range.as_ref(), models);
-    let read_main = |source: &adapter::Source| read(&source.path);
+    let read_main = |source: &adapter::Source| {
+        adapter.read_session(&source.path, range.as_ref(), models, false)
+    };
     parallel::in_order(&found.files, read_main, |index, result| {
         let d = &mut report.diagnostics;
         let mut session = match result {
@@ -208,15 +217,16 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
         d.oversized += session.oversized;
         d.inherited_entries_skipped += session.inherited;
         d.copied_entries_skipped += copied;
+        d.script_calls_skipped += session.script_calls;
         d.missing_timestamp += session.undated;
         // A selected compaction belongs to this file even without selected activity.
         let number = index + 1;
-        log.add_main(number, &mut session);
         if (!session.records.is_empty() || !session.compactions.is_empty())
             && let Some(sources) = &mut report.sources
         {
             sources.insert(format!("S{number}"), found.files[index].relative.clone());
         }
+        log.add_main(number, &mut session);
         if session.records.is_empty() {
             if !session.has_activity {
                 report.scan.empty += 1;
@@ -235,7 +245,8 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     // the original and the main numbers never depend on subagents.
     if let Some(mut scan) = subagents.scan() {
         let mut requests = Vec::new();
-        let read_agent = |(path, _): &(PathBuf, usize)| read(path);
+        let read_agent =
+            |file: &Transcript| adapter.read_session(&file.path, range.as_ref(), models, true);
         parallel::in_order(&subagents.files, read_agent, |agent, result| {
             let mut read = match result {
                 Ok(Some(read)) => read,
@@ -248,15 +259,26 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
                     return;
                 }
             };
-            let top = subagents.files[agent].1;
+            let Transcript { top, purpose, .. } = subagents.files[agent];
             scan.copied_entries_skipped += read.merge(&mut seen);
             scan.malformed += read.malformed;
             scan.oversized += read.oversized;
             scan.missing_timestamp += read.undated;
             let session = top + 1;
-            let before = requests.len();
+            let mut active = false;
             for record in read.records {
-                if let Some(request) = record.request {
+                let Some(mut request) = record.request else {
+                    continue;
+                };
+                active = true;
+                if purpose.is_some() {
+                    if let Event::Assistant { usage, .. } = record.event {
+                        report.summary.auxiliary_calls += 1;
+                        report.usage.record(usage);
+                    }
+                    request.purpose = purpose;
+                    log.requests.push((session, record.time, request));
+                } else {
                     requests.push(SubagentRequest {
                         session,
                         agent,
@@ -266,7 +288,7 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
                 }
             }
             if let Some(sources) = &mut report.sources
-                && requests.len() > before
+                && active
             {
                 sources
                     .entry(format!("S{session}"))
@@ -286,10 +308,10 @@ pub fn reflect(options: &ReflectOptions) -> Result<Report, InputError> {
     Ok(report)
 }
 
-/// Replay each selected journal and estimate exposure. Reads local files only.
+/// Replay each selected OMP journal and estimate exposure. Reads local files only.
 pub fn exposure(options: &ExposureOptions) -> Result<ExposureReport, InputError> {
     let selection = Selection::new(options.last.as_deref(), options.now_ms)?;
-    let adapter = adapter();
+    let adapter = omp::Omp;
     let found = adapter.discover(options.sessions.as_deref(), &options.exclude)?;
     let mut scan = ExposureScan {
         files: found.files.len(),
