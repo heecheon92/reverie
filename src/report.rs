@@ -153,6 +153,10 @@ pub struct Requests {
     /// Main, side and subagent requests together. Present with `subagents`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<CostMeasure>,
+    /// What running totals saved by the harness added, unrelated to the costs of the
+    /// requests above. `reported` counts sessions. None if it saves no such totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_cost: Option<CostMeasure>,
 }
 
 /// Requests made by subagents, at any depth below a selected session.
@@ -289,6 +293,8 @@ pub struct Group {
     pub subagents: Option<Subagents>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<CostMeasure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_cost: Option<CostMeasure>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -308,6 +314,10 @@ pub struct Diagnostics {
     /// omits zero.
     #[serde(skip_serializing_if = "is_zero")]
     pub script_calls_skipped: usize,
+    /// Sessions whose saved cost can be wrong, because the harness did not know the
+    /// price of a model. JSON omits zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unpriced_sessions: usize,
     pub unmatched_calls: usize,
     pub unmatched_results: usize,
     pub unknown_outcomes: usize,

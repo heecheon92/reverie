@@ -84,7 +84,7 @@ reverie reflect --harness claude-code --sessions /path/to/project-directory --gr
 
 Four things differ from an OMP report.
 
-- **Cost is usually missing.** Current Claude Code versions record no cost per request, and Reverie does not estimate prices. The report shows the cost as unavailable, never as zero.
+- **Cost is known per session, not per request.** Current Claude Code versions save a running total for each session, which the report shows as **Session cost**. It includes subagents and background requests. Like the cost in Claude Code's `/usage`, it is an estimate and not your bill. The cost of single requests is usually unavailable, and Reverie does not estimate it.
 - **Side requests are incomplete.** Claude Code does not save its background requests for titles, suggestions and most other tasks, so the side count is a lower bound.
 - **Tool calls inside a script are not analyzed.** When Claude works through its REPL tool, the script gets the results of its calls, not the model. The report counts these calls under Coverage.
 - **`exposure` is not available.** `reverie exposure --harness claude-code` stops with `exposure reads OMP sessions only.`

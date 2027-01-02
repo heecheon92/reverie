@@ -411,6 +411,129 @@ fn a_response_with_several_calls_has_the_context_of_its_largest_call() {
     assert_eq!(report["usage"]["cacheRead"]["sum"], 1_400);
 }
 
+/// A running total saved by a process that started at `start`.
+fn cost_state(start: u64, models: Value) -> Value {
+    let total: f64 = models
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_f64().unwrap())
+        .sum();
+    let usage: serde_json::Map<_, _> = models
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(model, cost)| (model.clone(), json!({"costUSD":cost, "outputTokens":1})))
+        .collect();
+    json!({"type":"cost-state", "sessionId":"s", "startTime":start, "totalCostUSD":total,
+        "modelUsage":usage, "hasUnknownModelCost":false})
+}
+
+#[test]
+fn a_running_cost_counts_once_however_often_and_wherever_it_is_saved() {
+    let old = |id| {
+        with(
+            response(id, said(), usage(0, 9, 0, 1)),
+            "timestamp",
+            json!(OLD),
+        )
+    };
+    let original = [
+        old("m1"),
+        cost_state(1, json!({"large":2.0})),
+        response("m2", said(), usage(0, 9, 0, 1)),
+        // Saved again unchanged when the session was closed.
+        cost_state(1, json!({"large":5.0, "helper":0.5})),
+        cost_state(1, json!({"large":5.0, "helper":0.5})),
+        // Another process started over at zero.
+        cost_state(2, json!({"large":1.0})),
+    ];
+    // Sorts before the file whose total it continues.
+    let fork = [
+        response("m3", said(), usage(0, 9, 0, 1)),
+        cost_state(1, json!({"large":5.0, "helper":0.5})),
+        cost_state(1, json!({"large":9.0, "helper":0.5})),
+    ];
+    let silent = [response("m4", said(), usage(0, 9, 0, 1))];
+    let root = project(&[
+        ("a-fork.jsonl", &fork),
+        ("b.jsonl", &original),
+        ("c.jsonl", &silent),
+    ]);
+    let cost = |last: Option<&str>, group_by| {
+        let report = run(
+            &root,
+            ReflectOptions {
+                last: last.map(Into::into),
+                group_by,
+                ..Default::default()
+            },
+        );
+        let all = report.requests.session_cost.unwrap();
+        let rows: Vec<_> = report
+            .groups
+            .into_iter()
+            .flat_map(|groups| groups.rows)
+            .map(|row| {
+                let cost = row.session_cost.map(|c| (c.sum.unwrap(), c.reported));
+                (row.session.or(row.model).unwrap_or_default(), cost)
+            })
+            .collect();
+        ((all.sum.unwrap(), all.reported), rows)
+    };
+    let named = |name: &str, cost| (name.to_owned(), cost);
+    let (all, mut rows) = cost(None, vec![GroupBy::Session]);
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(all, (10.5, 2));
+    assert_eq!(rows[0].1.unwrap().1, 1);
+    let sums: Vec<_> = rows.iter().map(|row| row.1.map(|c| c.0)).collect();
+    assert_eq!(sums.iter().flatten().sum::<f64>(), 10.5);
+    assert_eq!(sums[2], None);
+    let (all, mut rows) = cost(None, vec![GroupBy::Model]);
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(all, (10.5, 2));
+    // A background model has a cost without any recorded request.
+    assert_eq!(
+        rows,
+        [
+            named("helper", Some((0.5, 1))),
+            named("large", Some((10.0, 2)))
+        ]
+    );
+    // The two dollars saved before the window are not part of it.
+    assert_eq!(cost(Some("7d"), vec![]).0, (8.5, 2));
+    let weeks = cost(None, vec![GroupBy::Week]).1;
+    let weeks: Vec<_> = weeks.iter().map(|row| row.1.unwrap().0).collect();
+    assert_eq!(weeks, [2.0, 8.5]);
+
+    let text = format_report(&run(&root, Default::default()));
+    assert!(text.contains("Session cost    $10.50 · running totals saved by 2 sessions"));
+    assert!(text.contains("Main cost     unavailable"));
+    // Nothing saved is not zero.
+    let report = run(&project(&[("c.jsonl", &silent)]), Default::default());
+    assert!(json!(report)["requests"].get("sessionCost").is_none());
+    assert!(!format_report(&report).contains("Session cost"));
+}
+
+#[test]
+fn damaged_or_unpriced_cost_totals_are_not_trusted() {
+    let valid = cost_state(1, json!({"large":2.0}));
+    let records = [
+        response("m1", said(), usage(0, 9, 0, 1)),
+        with(valid.clone(), "totalCostUSD", json!(-4)),
+        with(valid.clone(), "totalCostUSD", json!("private")),
+        with(valid.clone(), "startTime", Value::Null),
+        with(valid, "hasUnknownModelCost", json!(true)),
+    ];
+    let report = run(&project(&[("a.jsonl", &records)]), Default::default());
+    assert_eq!(
+        report.requests.session_cost.as_ref().unwrap().sum,
+        Some(2.0)
+    );
+    assert_eq!(report.diagnostics.unpriced_sessions, 1);
+    assert!(format_report(&report).contains("because a model's price was unknown"));
+}
+
 #[test]
 fn windows_and_models_cover_requests_and_compactions() {
     let model = |mut entry: Value, name: &str| {

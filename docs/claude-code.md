@@ -14,6 +14,7 @@ Three things limit everything below.
 | --- | --- | --- |
 | Docs | [Where transcripts are stored](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored) | Location, one file per session, the warning about the format |
 | Cost guide | [Track cost and usage](https://code.claude.com/docs/en/agent-sdk/cost-tracking) | Lines of one response share a `message.id` and the same usage. Count each ID once |
+| Usage guide | [Track your costs](https://code.claude.com/docs/en/costs#track-your-costs) | What the cost of a session means and when it starts over |
 | Maintainer reply | [anthropics/claude-code#87303](https://github.com/anthropics/claude-code/issues/87303) | The transcript is that same message stream, and the repeated usage is intended |
 | ccusage | [ccusage's Claude reader](https://github.com/ccusage/ccusage/blob/main/rust/adapters/claude/src/README.md) | Copies between files, branches, gateways that reuse message IDs, zeroed copies after compaction, advisor usage |
 | Package | [`cli.js` in 2.1.100](https://unpkg.com/@anthropic-ai/claude-code@2.1.100/cli.js) | Subagent paths, compaction and branch records, tool result texts |
@@ -33,13 +34,14 @@ The Docs state a default retention of 30 days. Claude Code deletes older transcr
 
 ## Records Reverie reads
 
-Each line is one JSON object with a `type`. Reverie reads three kinds and skips the rest, such as file snapshots.
+Each line is one JSON object with a `type`. Reverie reads four kinds and skips the rest, such as file snapshots.
 
 | Record | Fields read | Source |
 | --- | --- | --- |
 | `type: "assistant"` | `timestamp`, `uuid`, `requestId`, `cwd`, `isSidechain`, `isVirtual`, `sessionId`, `forkedFrom.sessionId`, `costUSD`, and in `message`: `id`, `model`, `usage`, `content` blocks of type `tool_use` with `id`, `name`, `input` | Cost guide, Maintainer reply, ccusage, Package, Real sessions |
 | `type: "user"` | `timestamp`, `uuid`, `isVirtual`, `sessionId`, `forkedFrom.sessionId`, `toolUseResult.type`, and `message.content` blocks of type `tool_result` with `tool_use_id`, `is_error`, `content` | Package |
 | `type: "system"` with `subtype: "compact_boundary"` | `timestamp`, `uuid`, `sessionId`, `forkedFrom.sessionId` | Package |
+| `type: "cost-state"` | `startTime`, `totalCostUSD`, `modelUsage.<model>.costUSD`, `hasUnknownModelCost` | Real sessions |
 
 `message.usage` holds `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`, and can list the single calls behind them in `iterations`. `timestamp` is an ISO date with a time zone.
 
@@ -52,9 +54,20 @@ A file is accepted when its first nonblank line is a JSON object with a `type`. 
 - **One response is one request.** Claude Code writes one line per content block of a response. The lines share `message.id` and `requestId`, and each repeats the usage. Reverie merges them, keeps the largest value of each counter, and gives the request the time of its first line. Lines without a `requestId` are merged only when `message.id` and the input and cache counters all match, because some gateways give every response the same message ID. A line without `message.id` counts on its own.
 - **Line references stay exact.** A finding points to the physical line of the tool call itself, which can be a later line of the response than the one that dates the request.
 - **Context** is `input_tokens` plus `cache_read_input_tokens` plus `cache_creation_input_tokens`. A response that consults the advisor takes several calls, and these counters add them up. Its context is that of its largest call of type `message` in `usage.iterations`, while token totals keep the sum. Claude Code records no total, so `totalTokens` is unavailable.
-- **Cost** is `costUSD` when a line has it. Current versions do not write it and older ones did, so cost is usually unavailable. Current versions do save a running total for the whole session in `cost-state` records. Reverie does not read them. They have no date and cannot be split over requests or weeks. Reverie does not estimate prices.
+- **Cost** is `costUSD` when a line has it. Current versions do not write it and older ones did, so cost is usually unavailable. Reverie does not estimate prices. The cost of whole sessions is [recorded separately](#session-cost).
 - **Skipped responses.** A message whose model is `<synthetic>` is a notice from Claude Code itself, such as an API error. A response whose `input_tokens` is zero and whose other counters are zero or absent is a copy: according to ccusage, version 2.1.321 copies the last response into the continued transcript after automatic compaction, with its counters set to zero.
 - **The model** is `message.model`. Claude Code records no provider.
+
+### Session cost
+
+Current versions save a running total in `cost-state` records, for example at a compaction or when a session closes. The report shows their sum as [session cost](observe.md#session-cost).
+
+- **What the amount means.** The Usage guide says Claude Code computes it from token counts at list price, or at the rates an organization has configured. It is an estimate and not a bill. It includes subagents and background requests. In the real sessions it listed models and cache tokens that appear in no transcript.
+- **Totals that continue each other.** Totals with the same `startTime` belong to one count. Reverie sorts them by amount and takes what each one added to the one before, so a total saved several times counts once. A fork can continue the count of its original. Before 2.1.211, `/clear` did the same, according to the Usage guide. Each file then gets only what was added in it.
+- **Starting over.** A new `startTime` starts at zero, so a session can have several counts. Reverie adds them.
+- **Dates.** The records have no date. Reverie uses the last dated user, assistant or compaction entry before them. An amount belongs to the moment it was saved, so a week can include spending from shortly before it, and a long stretch without a save lands in one piece.
+- **What is missing.** Spending after the last save, such as in a running or crashed session, is not included. Neither is anything from versions that saved no totals. If the original of a fork is not selected or no longer exists, the fork's first total includes the original's spending. Two forks that continue one count side by side are counted too low.
+- **Unknown prices.** `hasUnknownModelCost` marks a total as possibly wrong. The amount still counts, and `diagnostics.unpricedSessions` gives the number of such sessions.
 
 ### Copies across files
 
@@ -94,7 +107,7 @@ Only `Read` and `Bash` are classified. A result does not name its tool, so Rever
 
 - Checked against real sessions on one machine only. Entries with `forkedFrom`, older versions with `costUSD` and side tasks with their own transcript did not occur there, so those rules rest on the sources above and on invented transcripts.
 - Shapes can have changed since 2.1.100. An unknown record type is skipped without a count, so a renamed record lowers the numbers silently.
-- Cost per request is usually unavailable and total tokens always are.
+- Cost per request is usually unavailable and total tokens always are. [Session cost](#session-cost) lists the limits of the saved totals.
 - Background requests that Claude Code does not save are missing from side requests.
 - The Maintainer reply calls the output count on these lines a placeholder. Keeping the largest value seen can still be below the real output.
 - Advisor usage, listed as `advisor_message` in `usage.iterations`, is not counted.

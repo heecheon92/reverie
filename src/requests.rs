@@ -2,17 +2,23 @@
 use crate::{
     ContextStats, CostMeasure, Group, GroupBy, Groups, InputError, RequestStats, Requests,
     Subagents, Window, iso,
-    session::{Compaction, Request, Session},
+    session::{Compaction, CostTotal, Request, Session},
 };
 use chrono::DateTime;
 use indexmap::IndexMap;
-use std::{cmp::Reverse, collections::HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashSet},
+    ops::RangeInclusive,
+};
 
 /// Every selected record with the number of the session it belongs to.
 #[derive(Default)]
 pub(crate) struct Log {
     pub requests: Vec<(usize, Option<i64>, Request)>,
     pub compactions: Vec<(usize, Compaction)>,
+    /// Running totals, or what each one added once `settle_costs` has run.
+    pub costs: Vec<(usize, CostTotal)>,
     /// None when the selected sessions have no subagent files.
     pub subagents: Option<Vec<SubagentRequest>>,
 }
@@ -78,7 +84,47 @@ fn total(main: &RequestStats, side: &RequestStats, subagents: &Subagents) -> Cos
         })
 }
 
+/// Counts sessions, because one session saves many totals.
+fn session_cost<'a>(costs: impl Iterator<Item = &'a (usize, CostTotal)>) -> Option<CostMeasure> {
+    let mut sessions = BTreeMap::new();
+    for (session, added) in costs {
+        *sessions.entry(session).or_insert(0.0) += added.cost;
+    }
+    let mut measure = CostMeasure::default();
+    for cost in sessions.values() {
+        measure.add(Some(*cost));
+    }
+    (measure.reported > 0).then_some(measure)
+}
+
 impl Log {
+    /// Replace each running total by what it added to the one before, wherever that
+    /// was saved, then drop what was saved outside the window.
+    pub fn settle_costs(&mut self, range: Option<&RangeInclusive<i64>>) {
+        self.costs.sort_by(|(_, a), (_, b)| {
+            let run = (a.run, &a.model).cmp(&(b.run, &b.model));
+            // Of equal totals, the first one saved did the adding.
+            let undated = |t: &CostTotal| (t.time.is_none(), t.time);
+            run.then(a.cost.total_cmp(&b.cost))
+                .then(undated(a).cmp(&undated(b)))
+        });
+        for run in self
+            .costs
+            .chunk_by_mut(|(_, a), (_, b)| a.run == b.run && a.model == b.model)
+        {
+            let mut before = 0.0;
+            for (_, total) in run {
+                let cost = total.cost;
+                total.cost -= before;
+                before = cost;
+            }
+        }
+        self.costs.retain(|(_, added)| {
+            added.cost > 0.0
+                && range.is_none_or(|r| added.time.is_some_and(|time| r.contains(&time)))
+        });
+    }
+
     pub fn add_main(&mut self, number: usize, session: &mut Session) {
         self.requests.extend(
             session
@@ -88,6 +134,8 @@ impl Log {
         );
         self.compactions
             .extend(session.compactions.drain(..).map(|c| (number, c)));
+        self.costs
+            .extend(session.costs.drain(..).map(|c| (number, c)));
     }
 
     pub fn summarize(&self, threshold: Option<u64>) -> Requests {
@@ -116,6 +164,7 @@ impl Log {
                 .map(|(purpose, list)| (purpose, stats(list.into_iter(), threshold)))
                 .collect(),
             compactions: self.compactions.len(),
+            session_cost: session_cost(self.costs.iter()),
         }
     }
 
@@ -140,6 +189,7 @@ impl Log {
             side: Vec<&'a Request>,
             compactions: usize,
             subagents: Vec<&'a SubagentRequest>,
+            costs: Vec<&'a (usize, CostTotal)>,
         }
         let has = |dimension| by.contains(&dimension);
         // None when a record has no usable place on the timeline.
@@ -190,6 +240,14 @@ impl Log {
                 None => ungrouped += 1,
             }
         }
+        for entry in &self.costs {
+            let (session, added) = entry;
+            let model = models.then(|| added.model.as_deref().unwrap_or("unknown"));
+            match key(*session, added.time, model) {
+                Some(key) => groups.entry(key).or_default().costs.push(entry),
+                None => ungrouped += 1,
+            }
+        }
         let order = |k: &Key, m: &Members| {
             (
                 Reverse(k.week),
@@ -229,6 +287,7 @@ impl Log {
                     main,
                     side,
                     compactions: members.compactions,
+                    session_cost: session_cost(members.costs.into_iter()),
                 })
             })
             .collect::<Result<_, InputError>>()?;

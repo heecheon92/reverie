@@ -5,14 +5,17 @@ use crate::{
     adapter::{Adapter, Discovery, Source, Subagents, Transcript},
     discover::{discover, untouched_since},
     jsonl::{Line, Lines, Object, counter, get, id},
-    session::{Call, Compaction, Event, Key, Outcome, Record, Request, Session, Tokens, ToolKind},
+    session::{
+        Call, Compaction, CostTotal, Event, Key, Outcome, Record, Request, Session, Tokens,
+        ToolKind,
+    },
 };
 use chrono::DateTime;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs, io,
     ops::RangeInclusive,
     path::{Path, PathBuf},
@@ -139,6 +142,35 @@ fn largest_call(usage: &Object) -> Option<u64> {
         .filter_map(|call| tokens(call).context())
         .max()
         .or_else(|| tokens(usage).context())
+}
+
+fn dollars(object: &Object, key: &str) -> Option<f64> {
+    get::<f64>(object, key).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+/// Totals since `startTime`, for every request Claude Code made, background requests
+/// and subagents included.
+fn cost_totals(entry: &Object, time: Option<i64>, models: bool) -> Vec<CostTotal> {
+    let Some(run) = get::<u64>(entry, "startTime").and_then(|start| digest(&start)) else {
+        return Vec::new();
+    };
+    let total = |model, cost| CostTotal {
+        run,
+        time,
+        model,
+        cost,
+    };
+    if models {
+        let usage: BTreeMap<String, Object> = get(entry, "modelUsage").unwrap_or_default();
+        return usage
+            .into_iter()
+            .filter_map(|(model, usage)| Some(total(Some(model), dollars(&usage, "costUSD")?)))
+            .collect();
+    }
+    dollars(entry, "totalCostUSD")
+        .map(|cost| total(None, cost))
+        .into_iter()
+        .collect()
 }
 
 // Lines of one response repeat its usage. An early one can hold a partial output count.
@@ -287,6 +319,7 @@ fn read_session(
     let mut responses: HashMap<Identity, Option<usize>> = HashMap::new();
     let mut names = HashMap::new();
     let mut conversation = None;
+    let mut latest = None;
     let selected = |time: Option<i64>| range.is_none_or(|r| time.is_some_and(|t| r.contains(&t)));
     for line in 1.. {
         let parsed = match lines.next()? {
@@ -311,12 +344,19 @@ fn read_session(
             return Ok(None);
         }
         recognized = true;
+        if kind == "cost-state" {
+            session.costs.extend(cost_totals(&entry, latest, models));
+            session.unpriced |=
+                selected(latest) && get(&entry, "hasUnknownModelCost") == Some(true);
+            continue;
+        }
         let compaction =
             kind == "system" && id(&entry, "subtype").as_deref() == Some("compact_boundary");
         if !compaction && kind != "assistant" && kind != "user" {
             continue;
         }
         let time = timestamp(&entry);
+        latest = time.or(latest);
         let uuid = id(&entry, "uuid").and_then(|uuid| digest(&uuid));
         // A branch copies its parent's entries and names their origin.
         let copied = get::<Object>(&entry, "forkedFrom")
@@ -467,8 +507,7 @@ fn read_session(
             }
         }
         request.context = request.context.max(largest_call(&counters));
-        let cost = get::<f64>(&entry, "costUSD").filter(|n| n.is_finite() && *n >= 0.0);
-        request.cost = cost.or(request.cost);
+        request.cost = dollars(&entry, "costUSD").or(request.cost);
         // A side transcript can replay a response under another request ID, so copies
         // in other files are recognized by message ID and input counts.
         if let Some(message_id) = message_id {

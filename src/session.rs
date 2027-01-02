@@ -105,10 +105,27 @@ pub(crate) struct Compaction {
     pub model: Option<String>,
 }
 
+/// A running total of cost that the harness saves now and then. It can continue in
+/// the file of another session, such as a fork.
+pub(crate) struct CostTotal {
+    /// Equal for totals that continue each other.
+    pub run: Key,
+    /// The last dated entry before it, if it has no date of its own.
+    pub time: Option<i64>,
+    /// Kept only when grouping by model.
+    pub model: Option<String>,
+    pub cost: f64,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub records: Vec<Record>,
     pub compactions: Vec<Compaction>,
+    /// Inside and outside the window. An earlier total is needed to tell what a
+    /// later one added.
+    pub costs: Vec<CostTotal>,
+    /// A selected total includes a model whose price the harness did not know.
+    pub unpriced: bool,
     pub has_activity: bool,
     pub parent: bool,
     pub malformed: usize,

@@ -218,6 +218,7 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
         d.inherited_entries_skipped += session.inherited;
         d.copied_entries_skipped += copied;
         d.script_calls_skipped += session.script_calls;
+        d.unpriced_sessions += usize::from(session.unpriced);
         d.missing_timestamp += session.undated;
         // A selected compaction belongs to this file even without selected activity.
         let number = index + 1;
@@ -297,6 +298,14 @@ fn reflect_with(adapter: &impl Adapter, options: &ReflectOptions) -> Result<Repo
         });
         log.subagents = Some(requests);
         report.subagent_scan = Some(scan);
+    }
+    log.settle_costs(range.as_ref());
+    if let Some(sources) = &mut report.sources {
+        for (session, _) in &log.costs {
+            sources
+                .entry(format!("S{session}"))
+                .or_insert_with(|| found.files[session - 1].relative.clone());
+        }
     }
     report.requests = log.summarize(options.context_threshold);
     if !by.is_empty() {

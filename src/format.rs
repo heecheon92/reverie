@@ -220,6 +220,14 @@ fn request_lines(r: &Requests) -> Vec<String> {
             cost(total, all)
         ));
     }
+    if let Some(saved) = &r.session_cost {
+        let sum = saved.rounded_sum();
+        lines.push(format!(
+            "Session cost    {} · running totals saved by {} sessions, all requests included",
+            sum.map_or_else(|| "unavailable".into(), |sum| dollars(sum, 2)),
+            number(saved.reported)
+        ));
+    }
     lines
 }
 
@@ -253,6 +261,8 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
     if groups.rows.iter().any(|row| row.subagents.is_some()) {
         table[0].extend(["Subagent requests", "Subagent cost", "Total cost"].map(Into::into));
     }
+    let saved = groups.rows.iter().any(|row| row.session_cost.is_some());
+    table[0].extend(saved.then(|| "Session cost".into()));
     for row in groups.rows.iter().take(SHOWN) {
         let mut cells = vec![group_label(row), number(row.main.requests)];
         match &row.main.context {
@@ -283,6 +293,10 @@ fn group_lines(groups: &Groups, threshold: Option<u64>) -> Vec<String> {
             cells.extend(
                 [&spent, total].map(|c| c.rounded_sum().map_or_else(dash, |sum| dollars(sum, 2))),
             );
+        }
+        if saved {
+            let sum = row.session_cost.as_ref().and_then(CostMeasure::rounded_sum);
+            cells.push(sum.map_or_else(dash, |sum| dollars(sum, 2)));
         }
         table.push(cells);
     }
@@ -446,6 +460,10 @@ pub fn format_report(report: &Report) -> String {
         (
             d.script_calls_skipped,
             "tool calls made inside scripts, not analyzed",
+        ),
+        (
+            d.unpriced_sessions,
+            "sessions whose saved cost can be wrong, because a model's price was unknown",
         ),
         (d.unmatched_calls, "unmatched calls"),
         (d.unmatched_results, "unmatched results"),
