@@ -347,7 +347,8 @@ fn a_command_that_fails_in_several_scripts_recurs() {
             "event_msg",
             json!({"type":"item_completed", "item":{"type":"CommandExecution", "id":id,
                 "command":["/bin/zsh", "-lc", command], "cwd":folder, "status":status,
-                "exit_code":code, "source":"unified_exec_startup"}}),
+                "exit_code":code, "source":"unified_exec_startup",
+                "aggregated_output":"private error\n"}}),
         )
     };
     let script = |id: &str| {
@@ -372,7 +373,7 @@ fn a_command_that_fails_in_several_scripts_recurs() {
     let new = [
         script("s2"),
         inside("b1", "private build", "/private/p", "completed", Some(0)),
-        inside("b2", "private build", "/private/p", "failed", Some(2)),
+        inside("b2", "private build", "/private/p", "failed", Some(1)),
         inside("b3", "private wait", "/private/q", "failed", Some(1)),
         inside("b4", "private rm", "/private/p", "declined", Some(-1)),
     ];
@@ -392,10 +393,12 @@ fn a_command_that_fails_in_several_scripts_recurs() {
     assert_eq!(
         data["findings"],
         json!([{"kind":"recurringScriptError", "session":"S1", "failures":2, "successes":1,
-            "evidence":[{"call":4, "result":4}, {"call":12, "result":12}]}])
+            "evidence":[{"call":4, "result":4}, {"call":12, "result":12, "sameContent":true}]}])
     );
     let text = format_report(&report);
-    assert!(text.contains("Failed in 2 scripts in S1 (2 failed runs, 1 successful) · 4, 12"));
+    assert!(text.contains(
+        "Failed in 2 scripts in S1 (2 failed runs, 1 successful, same error again 1) · 4, 12"
+    ));
     assert!(!(text + &data.to_string()).contains("private"));
 
     let records: Vec<_> = records.into_iter().map(|r| dated(r, OLD)).collect();

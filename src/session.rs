@@ -133,6 +133,9 @@ pub(crate) struct Action {
     /// For a shell command, equal for the same command in the same directory.
     pub command: Option<Key>,
     pub outcome: Outcome,
+    /// Digest of what a failed command printed and its exit code. None if it printed
+    /// nothing.
+    pub message: Option<Key>,
 }
 
 #[derive(Default)]

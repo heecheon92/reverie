@@ -23,18 +23,23 @@ fn count(evidence: &[Pair], same: bool) -> usize {
         .count()
 }
 
-// Rank repeats that returned the same content above longer groups that changed, and
-// commands that never succeeded inside a script above those that did.
-fn score(f: &Finding) -> (u64, usize) {
+// Rank repeats that returned the same content above longer groups that changed. Inside
+// scripts, a command that also succeeded can have waited for something, so those come
+// last even if the error stayed the same.
+fn score(f: &Finding) -> (u64, usize, usize) {
     match f {
-        Finding::LargeOutput { bytes, .. } => (*bytes, 0),
-        Finding::RecurringBashError { evidence, .. } => (0, evidence.len()),
+        Finding::LargeOutput { bytes, .. } => (*bytes, 0, 0),
+        Finding::RecurringBashError { evidence, .. } => (0, 0, evidence.len()),
         Finding::RecurringScriptError {
             successes,
             evidence,
             ..
-        } => (u64::from(*successes == 0), evidence.len()),
-        Finding::RepeatedRead { evidence, .. } => (count(evidence, true) as u64, evidence.len()),
+        } => (
+            u64::from(*successes == 0),
+            count(evidence, true),
+            evidence.len(),
+        ),
+        Finding::RepeatedRead { evidence, .. } => (0, count(evidence, true), evidence.len()),
     }
 }
 
@@ -79,10 +84,11 @@ fn evidence(f: &Finding) -> String {
             successes,
             evidence,
         } => format!(
-            "Failed in {} scripts in {session} ({} failed runs, {} successful) · {}",
+            "Failed in {} scripts in {session} ({} failed runs, {} successful, same error again {}) · {}",
             number(evidence.len()),
             number(failures),
             number(successes),
+            number(count(evidence, true)),
             pairs(evidence)
         ),
         Finding::LargeOutput {

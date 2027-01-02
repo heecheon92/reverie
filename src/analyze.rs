@@ -9,7 +9,9 @@ use std::collections::HashMap;
 struct Attempts {
     /// The first failure in each script.
     evidence: Vec<Pair>,
+    /// The script of the last evidence and the message it got.
     script: Option<usize>,
+    message: Option<Key>,
     failures: usize,
     successes: usize,
 }
@@ -45,10 +47,11 @@ pub(crate) fn analyze_scripts(actions: &[Action], session: &str, report: &mut Re
                 attempts.failures += 1;
                 if action.script.is_some() && attempts.script != action.script {
                     attempts.script = action.script;
+                    let previous = std::mem::replace(&mut attempts.message, action.message);
                     attempts.evidence.push(Pair {
                         call: action.call,
                         result: action.result,
-                        same_content: None,
+                        same_content: previous.zip(action.message).map(|(a, b)| a == b),
                     });
                 }
             }

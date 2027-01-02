@@ -348,8 +348,9 @@ pub struct Diagnostics {
 pub struct Pair {
     pub call: usize,
     pub result: usize,
-    /// For a repeated read, whether it returned what the previous one did.
-    /// None for the first read, other findings and content that cannot be compared.
+    /// For a repeated read, whether it returned what the previous one did. For an error
+    /// inside scripts, whether it printed what the previous one did. None for the first
+    /// one, other findings and content that cannot be compared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same_content: Option<bool>,
 }

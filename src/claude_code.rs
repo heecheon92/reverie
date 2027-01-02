@@ -398,7 +398,13 @@ fn read_session(
                 if let Some((index, name)) = made {
                     let action = &mut session.actions[index];
                     action.result = line;
-                    action.outcome = outcome(&name, block, text(block).as_deref());
+                    let text = text(block);
+                    action.outcome = outcome(&name, block, text.as_deref());
+                    // The first line is only the exit code.
+                    action.message = text
+                        .filter(|_| action.outcome == Outcome::Error)
+                        .filter(|text| text.lines().skip(1).any(|line| !line.trim().is_empty()))
+                        .and_then(|text| digest(&text));
                 }
             }
             continue;
@@ -418,6 +424,7 @@ fn read_session(
                     tool,
                     command: call.key.filter(|_| tool == ToolKind::Shell),
                     outcome: Outcome::Unknown,
+                    message: None,
                 });
                 running.insert(call.id, (session.actions.len() - 1, call.name));
             }

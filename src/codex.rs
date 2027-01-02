@@ -467,6 +467,10 @@ fn action(line: usize, time: Option<i64>, script: Option<usize>, item: &Object) 
     let shell = tool == ToolKind::Shell;
     let declined = id(item, "status").as_deref() == Some("declined");
     let code = get::<i64>(item, "exit_code").filter(|_| !declined);
+    let message = code.filter(|code| shell && *code != 0).and_then(|code| {
+        let output = get::<String>(item, "aggregated_output")?;
+        (!output.trim().is_empty()).then(|| digest(&(code, output)))?
+    });
     Some(Action {
         key: digest(&("script", id(item, "id")?)),
         time,
@@ -483,6 +487,7 @@ fn action(line: usize, time: Option<i64>, script: Option<usize>, item: &Object) 
             Some(0) => Outcome::Success,
             Some(_) => Outcome::Error,
         },
+        message,
     })
 }
 

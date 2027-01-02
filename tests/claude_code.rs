@@ -478,22 +478,55 @@ fn a_command_that_fails_in_several_scripts_is_reported_apart_from_direct_calls()
     assert_eq!((s.tool_calls, s.bash_errors, s.bash_timeouts), (2, 0, 0));
     let text = format_report(&report);
     assert!(text.contains("Inside scripts · Actions 12 · Commands 12 · Errors 6"));
-    assert!(text.contains("Failed in 2 scripts in S1 (3 failed runs, 1 successful) · 3→4, 19→20"));
+    assert!(text.contains(
+        "Failed in 2 scripts in S1 (3 failed runs, 1 successful, same error again 0) · 3→4, 19→20"
+    ));
     assert!(!(text + &data.to_string()).contains("private"));
 
-    // A command that never succeeded comes first, even if fewer scripts met it.
-    for (id, command) in [
-        ("3", "private build"),
-        ("4", "private gone"),
-        ("5", "private gone"),
+    // A command that never succeeded comes first, and among those one that got the same
+    // error again. An error that changed can be progress, and an exit code alone says
+    // nothing about what went wrong.
+    for (n, command, text) in [
+        (1, "private build", "Exit code 1\nprivate error"),
+        (2, "private build", "Exit code 1\nprivate error"),
+        (3, "private edit", "Exit code 1\nprivate error 1"),
+        (4, "private edit", "Exit code 1\nprivate error 2"),
+        (5, "private edit", "Exit code 1\nprivate error 3"),
+        (6, "private gone", "Exit code 1\nprivate error"),
+        (7, "private gone", "Exit code 1\nprivate error"),
+        (8, "private mute", "Exit code 1"),
+        (9, "private mute", "Exit code 1\n"),
     ] {
-        records.extend(script(&format!("s{id}")));
-        let action = format!("c{id}");
-        records.extend(inside(&action, command, "/private/p", "Exit code 1", true));
+        records.extend(script(&format!("t{n}")));
+        records.extend(inside(&format!("c{n}"), command, "/private/p", text, true));
     }
-    let text = format_report(&run(&project(&[("a.jsonl", &records)]), Default::default()));
-    let place = |start: &str| text.find(start).unwrap();
-    assert!(place("(2 failed runs, 0 successful)") < place("(4 failed runs, 1 successful)"));
+    let report = run(&project(&[("a.jsonl", &records)]), Default::default());
+    let text = format_report(&report);
+    let shown: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("Failed in "))
+        .map(|line| line.split(" · ").next().unwrap())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "2 scripts in S1 (2 failed runs, 0 successful, same error again 1)",
+            "3 scripts in S1 (3 failed runs, 0 successful, same error again 0)",
+            "2 scripts in S1 (2 failed runs, 0 successful, same error again 0)",
+        ]
+    );
+    let same = |command: usize| -> Vec<_> {
+        let finding = &json!(report.findings)[command];
+        let evidence = finding["evidence"].as_array().unwrap();
+        evidence
+            .iter()
+            .map(|p| p["sameContent"].as_bool())
+            .collect()
+    };
+    assert_eq!(same(0), [None, None, None, Some(true)]);
+    assert_eq!(same(1), [None, Some(false), Some(false)]);
+    assert_eq!(same(2), [None, Some(true)]);
+    assert_eq!(same(3), [None, None]);
 }
 
 #[test]
